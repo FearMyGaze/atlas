@@ -1,0 +1,9 @@
+target/
+.git/
+.gitignore
+.env
+cookies.txt
+data/
+tmp/
+server
+*.md

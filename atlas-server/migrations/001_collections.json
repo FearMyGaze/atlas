@@ -1,0 +1,114 @@
+{
+	"files": {
+		"name": "files",
+		"type": "base",
+		"system": false,
+		"schema": [
+			{ "name": "user_id", "type": "text", "required": true },
+			{ "name": "folder_id", "type": "text", "required": false },
+			{ "name": "size", "type": "number", "required": true },
+			{ "name": "mime_type", "type": "text", "required": true },
+			{ "name": "status", "type": "text", "required": true },
+			{ "name": "chunk_count", "type": "number", "required": true },
+			{ "name": "encrypted_name", "type": "text", "required": false },
+			{ "name": "encrypted_hash", "type": "text", "required": false },
+			{ "name": "encrypted_meta", "type": "text", "required": false },
+			{ "name": "created_at", "type": "date", "required": true },
+			{ "name": "accessed_at", "type": "date", "required": true },
+			{ "name": "deleted_at", "type": "date", "required": false }
+		],
+		"indexes": [
+			"CREATE INDEX idx_files_user_id ON files (user_id)",
+			"CREATE INDEX idx_files_status ON files (status)",
+			"CREATE INDEX idx_files_user_folder ON files (user_id, folder_id)"
+		],
+		"listRule": null,
+		"viewRule": null,
+		"createRule": null,
+		"updateRule": null,
+		"deleteRule": null
+	},
+	"folders": {
+		"name": "folders",
+		"type": "base",
+		"system": false,
+		"schema": [
+			{ "name": "user_id", "type": "text", "required": true },
+			{ "name": "parent_id", "type": "text", "required": false },
+			{ "name": "name", "type": "text", "required": true },
+			{ "name": "created_at", "type": "date", "required": true }
+		],
+		"indexes": [
+			"CREATE INDEX idx_folders_user_id ON folders (user_id)",
+			"CREATE INDEX idx_folders_parent ON folders (parent_id)"
+		],
+		"listRule": null,
+		"viewRule": null,
+		"createRule": null,
+		"updateRule": null,
+		"deleteRule": null
+	},
+	"shares": {
+		"name": "shares",
+		"type": "base",
+		"system": false,
+		"schema": [
+			{ "name": "user_id", "type": "text", "required": true },
+			{ "name": "resource_type", "type": "text", "required": true },
+			{ "name": "resource_id", "type": "text", "required": true },
+			{ "name": "permission", "type": "text", "required": true },
+			{ "name": "token", "type": "text", "required": true },
+			{ "name": "expires_at", "type": "date", "required": false },
+			{ "name": "created_at", "type": "date", "required": true }
+		],
+		"indexes": [
+			"CREATE UNIQUE INDEX idx_shares_token ON shares (token)",
+			"CREATE INDEX idx_shares_user_id ON shares (user_id)"
+		],
+		"listRule": null,
+		"viewRule": null,
+		"createRule": null,
+		"updateRule": null,
+		"deleteRule": null
+	},
+	"quotas": {
+		"name": "quotas",
+		"type": "base",
+		"system": false,
+		"schema": [
+			{ "name": "user_id", "type": "text", "required": true, "unique": true },
+			{ "name": "quota_bytes", "type": "number", "required": true },
+			{ "name": "usage_bytes", "type": "number", "required": false }
+		],
+		"indexes": [
+			"CREATE UNIQUE INDEX idx_quotas_user_id ON quotas (user_id)"
+		],
+		"listRule": null,
+		"viewRule": null,
+		"createRule": null,
+		"updateRule": null,
+		"deleteRule": null
+	},
+	"processing_jobs": {
+		"name": "processing_jobs",
+		"type": "base",
+		"system": false,
+		"schema": [
+			{ "name": "user_id", "type": "text", "required": true },
+			{ "name": "file_id", "type": "text", "required": true },
+			{ "name": "job_type", "type": "text", "required": true },
+			{ "name": "status", "type": "text", "required": true },
+			{ "name": "error_log", "type": "text", "required": false },
+			{ "name": "created_at", "type": "date", "required": true }
+		],
+		"indexes": [
+			"CREATE INDEX idx_jobs_status ON processing_jobs (status)",
+			"CREATE INDEX idx_jobs_file_id ON processing_jobs (file_id)"
+		],
+		"listRule": null,
+		"viewRule": null,
+		"createRule": null,
+		"updateRule": null,
+		"deleteRule": null
+	}
+}

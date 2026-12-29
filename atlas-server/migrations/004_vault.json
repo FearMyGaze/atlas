@@ -1,0 +1,53 @@
+{
+	"vaults": {
+		"name": "vaults",
+		"type": "base",
+		"system": false,
+		"schema": [
+			{ "name": "user_id", "type": "text", "required": true, "unique": true },
+			{ "name": "kdf", "type": "text", "required": true },
+			{ "name": "kdf_salt", "type": "text", "required": true },
+			{ "name": "kdf_memory_kb", "type": "number", "required": true },
+			{ "name": "kdf_iterations", "type": "number", "required": true },
+			{ "name": "kdf_parallelism", "type": "number", "required": true },
+			{ "name": "wrapped_vault_key", "type": "text", "required": true },
+			{ "name": "wrap_nonce", "type": "text", "required": true },
+			{ "name": "recovery_wrapped_key", "type": "text", "required": false },
+			{ "name": "recovery_nonce", "type": "text", "required": false },
+			{ "name": "created_at", "type": "date", "required": true },
+			{ "name": "updated_at", "type": "date", "required": true }
+		],
+		"indexes": [
+			"CREATE UNIQUE INDEX idx_vaults_user_id ON vaults (user_id)"
+		],
+		"listRule": null,
+		"viewRule": null,
+		"createRule": null,
+		"updateRule": null,
+		"deleteRule": null
+	},
+	"file_keys": {
+		"name": "file_keys",
+		"type": "base",
+		"system": false,
+		"schema": [
+			{ "name": "user_id", "type": "text", "required": true },
+			{ "name": "file_id", "type": "text", "required": true },
+			{ "name": "key_type", "type": "text", "required": true },
+			{ "name": "wrapped_key", "type": "text", "required": true },
+			{ "name": "nonce", "type": "text", "required": true },
+			{ "name": "created_at", "type": "date", "required": true },
+			{ "name": "updated_at", "type": "date", "required": true }
+		],
+		"indexes": [
+			"CREATE UNIQUE INDEX idx_file_keys_user_file ON file_keys (user_id, file_id)",
+			"CREATE INDEX idx_file_keys_user_id ON file_keys (user_id)",
+			"CREATE INDEX idx_file_keys_file_id ON file_keys (file_id)"
+		],
+		"listRule": null,
+		"viewRule": null,
+		"createRule": null,
+		"updateRule": null,
+		"deleteRule": null
+	}
+}

@@ -1,0 +1,12 @@
+FROM rust:1-alpine
+
+RUN apk add --no-cache ca-certificates build-base ffmpeg yt-dlp
+
+WORKDIR /app
+
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir -p src && echo 'fn main() {}' > src/main.rs && cargo fetch --locked
+
+COPY . .
+
+CMD ["cargo", "test", "--", "--nocapture"]

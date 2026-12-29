@@ -1,0 +1,27 @@
+{
+	"download_requests": {
+		"name": "download_requests",
+		"type": "base",
+		"system": false,
+		"schema": [
+			{ "name": "user_id", "type": "text", "required": true },
+			{ "name": "url", "type": "text", "required": true },
+			{ "name": "format", "type": "text", "required": false },
+			{ "name": "status", "type": "text", "required": true },
+			{ "name": "error_code", "type": "text", "required": false },
+			{ "name": "error_message", "type": "text", "required": false },
+			{ "name": "file_id", "type": "text", "required": false },
+			{ "name": "file_name", "type": "text", "required": false },
+			{ "name": "created_at", "type": "date", "required": true }
+		],
+		"indexes": [
+			"CREATE INDEX idx_download_requests_user_id ON download_requests (user_id)",
+			"CREATE INDEX idx_download_requests_created_at ON download_requests (created_at)"
+		],
+		"listRule": null,
+		"viewRule": null,
+		"createRule": null,
+		"updateRule": null,
+		"deleteRule": null
+	}
+}

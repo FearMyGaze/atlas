@@ -1,0 +1,144 @@
+services:
+  test:
+    profiles: ["test"]
+    build:
+      context: ./atlas-server
+      dockerfile: Dockerfile.test
+    environment:
+      - INTEGRATION=1
+      - INTEGRATION_API_URL=http://app:8080
+      - INTEGRATION_PB_URL=http://pocketbase:8090
+      - POCKETBASE_URL=http://pocketbase:8090
+      - POCKETBASE_ADMIN_EMAIL=${POCKETBASE_ADMIN_EMAIL:-admin@atlas.local}
+      - POCKETBASE_ADMIN_PASSWORD=${POCKETBASE_ADMIN_PASSWORD:-changeme123}
+      - DISABLE_RATE_LIMIT=true
+      - TEST_DOWNLOAD_URL=${TEST_DOWNLOAD_URL:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      app:
+        condition: service_started
+      pocketbase:
+        condition: service_healthy
+
+  app:
+    build:
+      context: ./atlas-server
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      # Host paths can point to an external HDD (set DATA_HOST_PATH/TMP_HOST_PATH in .env).
+      # Use deploy/compose.sh (or Makefile targets) for automatic local fallback when an
+      # external /Volumes/... disk is not mounted.
+      - type: bind
+        source: ${DATA_HOST_PATH:-./data}
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TMP_HOST_PATH:-./tmp}
+        target: /tmp
+        bind:
+          create_host_path: false
+      - ${YT_COOKIES_FILE:-./cookies.txt}:/cookies.txt:ro
+    environment:
+      - PORT=8080
+      - POCKETBASE_URL=http://pocketbase:8090
+      - POCKETBASE_ADMIN_EMAIL=${POCKETBASE_ADMIN_EMAIL:-admin@atlas.local}
+      - POCKETBASE_ADMIN_PASSWORD=${POCKETBASE_ADMIN_PASSWORD:-changeme123}
+      - DATA_PATH=/data
+      - TMP_PATH=/tmp
+      - MAX_CHUNK_SIZE=10485760
+      - DEFAULT_QUOTA=53687091200
+      - SOFT_DELETE_DAYS=90
+      - HARD_DELETE_DAYS=90
+      - DISABLE_RATE_LIMIT=${DISABLE_RATE_LIMIT:-false}
+      - REQUIRE_APPROVED_SESSIONS=${REQUIRE_APPROVED_SESSIONS:-false}
+      - AUTO_APPROVE_SESSIONS=${AUTO_APPROVE_SESSIONS:-false}
+      - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}
+      - RATE_LIMIT_RPS=${RATE_LIMIT_RPS:-10}
+      - RATE_LIMIT_BURST=${RATE_LIMIT_BURST:-20}
+      - AUTH_RATE_LIMIT_RPS=${AUTH_RATE_LIMIT_RPS:-2}
+      - AUTH_RATE_LIMIT_BURST=${AUTH_RATE_LIMIT_BURST:-5}
+      - MAX_DOWNLOAD_SIZE=${MAX_DOWNLOAD_SIZE:-2147483648}
+      - DOWNLOAD_TIMEOUT_SECONDS=${DOWNLOAD_TIMEOUT_SECONDS:-600}
+      - HOME=/tmp
+      - TMPDIR=/tmp
+      - XDG_CACHE_HOME=/tmp/.cache
+      - PYTHONDONTWRITEBYTECODE=1
+      - YT_COOKIES_FILE=/cookies.txt
+      - YT_EXTRACTOR_ARGS=${YT_EXTRACTOR_ARGS:-}
+      - ACCESS_LOG_PATH=${ACCESS_LOG_PATH:-/data/.atlas/access.jsonl}
+      - ACCESS_LOG_MAX_BYTES=${ACCESS_LOG_MAX_BYTES:-52428800}
+    depends_on:
+      pocketbase:
+        condition: service_healthy
+    restart: unless-stopped
+
+  tailscale:
+    profiles: ["production"]
+    image: tailscale/tailscale:latest
+    hostname: atlas
+    environment:
+      - TS_AUTH_KEY=${TS_AUTH_KEY:-}
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_USERSPACE=false
+      - TS_SERVE_CONFIG=/config/serve.json
+    volumes:
+      - ts_data:/var/lib/tailscale
+      - /dev/net/tun:/dev/net/tun
+      - ./deploy/tailscale:/config:ro
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    depends_on:
+      - app
+    restart: unless-stopped
+
+  pocketbase:
+    # Build from the official PocketBase 0.22.x release binary so we can pin
+    # 0.22.57 (schema API compatible with the app and includes security fixes
+    # backported after 0.22.0; the muchobien image does not tag past 0.22.32).
+    build:
+      context: ./deploy/pocketbase
+      dockerfile: Dockerfile
+      args:
+        POCKETBASE_VERSION: ${POCKETBASE_VERSION:-0.22.57}
+    ports:
+      - "127.0.0.1:8090:8090"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # The root entrypoint needs only these capabilities to repair ownership of
+    # pre-existing volumes and drop to the non-root `pocketbase` user via
+    # su-exec; the PocketBase server itself runs without any capabilities.
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+    volumes:
+      - type: bind
+        source: ${PB_DATA_HOST_PATH:-./pb_data}
+        target: /pb_data
+        bind:
+          create_host_path: false
+    environment:
+      - PB_ADMIN_EMAIL=${POCKETBASE_ADMIN_EMAIL:-admin@atlas.local}
+      - PB_ADMIN_PASSWORD=${POCKETBASE_ADMIN_PASSWORD:-changeme123}
+      - PB_ENCRYPT_KEY=${PB_ENCRYPT_KEY:-}
+    healthcheck:
+      test: wget -q -O /dev/null http://localhost:8090/api/health || exit 1
+      interval: 3s
+      retries: 15
+      start_period: 5s
+    restart: unless-stopped
+
+volumes:
+  ts_data:

@@ -1,0 +1,28 @@
+# Rust build output
+target/
+**/*.rs.bk
+
+# Test / coverage artifacts
+*.profraw
+*.profdata
+coverage.*
+*.out
+
+# Environment file / credentials
+.env
+/cookies.txt
+
+# Runtime data / local storage (never commit or push)
+/data/
+/tmp/
+/pb_data/
+
+# Compiled binaries
+/server/server
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store

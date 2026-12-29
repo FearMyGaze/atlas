@@ -1,0 +1,653 @@
+{
+  "info": {
+    "name": "Atlas API",
+    "description": "Zero-knowledge encrypted file storage backend. All authenticated endpoints require Authorization: Bearer <token> and X-Session-ID headers.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "session_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "admin_token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "upload_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "file_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "folder_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "share_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "share_token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "user_id",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Register",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"user@example.com\",\n  \"password\": \"securepassword\",\n  \"device_name\": \"iPhone 16\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/register",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "register"]
+            },
+            "description": "Create a new account. Returns JWT token + session_id. Use these in subsequent requests as Authorization: Bearer and X-Session-ID headers."
+          }
+        },
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"user@example.com\",\n  \"password\": \"securepassword\",\n  \"device_name\": \"iPhone 16\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/login",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "login"]
+            },
+            "description": "Log in with existing credentials. Returns JWT token + session_id."
+          }
+        },
+        {
+          "name": "Refresh Token",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/refresh",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "refresh"]
+            },
+            "description": "Refresh JWT and re-fetch user data."
+          }
+        },
+        {
+          "name": "Change Password",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"current_password\": \"currentpassword\",\n  \"new_password\": \"newpassword\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{base_url}}/auth/password",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "password"]
+            },
+            "description": "Change the account login password. Returns a fresh JWT for the current session and revokes all other sessions."
+          }
+        },
+        {
+          "name": "Get Me",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/me",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "me"]
+            },
+            "description": "Get current user ID, tier, and quota."
+          }
+        },
+        {
+          "name": "Delete Account",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/me",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "me"]
+            },
+            "description": "Delete account and all active sessions."
+          }
+        },
+        {
+          "name": "List Sessions",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/sessions",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "sessions"]
+            },
+            "description": "List all active sessions for the current user."
+          }
+        },
+        {
+          "name": "Revoke Session",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/sessions/{{session_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["auth", "sessions", "{{session_id}}"]
+            },
+            "description": "Revoke a session (remote logout another device)."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Upload",
+      "item": [
+        {
+          "name": "Init Upload",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"total_size\": 10485760,\n  \"chunk_count\": 1,\n  \"mime_type\": \"video/mp4\",\n  \"file_name\": \"video.mp4\",\n  \"file_type\": \"video\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{base_url}}/upload/init",
+              "host": ["{{base_url}}"],
+              "path": ["upload", "init"]
+            },
+            "description": "Initiate a chunked upload. Returns upload_id. Chunks expire in 24h."
+          }
+        },
+        {
+          "name": "Upload Chunk",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" },
+              { "key": "Content-Type", "value": "application/octet-stream" }
+            ],
+            "body": {
+              "mode": "file",
+              "file": { "src": "" }
+            },
+            "url": {
+              "raw": "{{base_url}}/upload/{{upload_id}}/chunks/0",
+              "host": ["{{base_url}}"],
+              "path": ["upload", "{{upload_id}}", "chunks", "0"]
+            },
+            "description": "Upload a single chunk as raw bytes. Max 10MB per chunk."
+          }
+        },
+        {
+          "name": "Complete Upload",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"total_size\": 10485760,\n  \"chunk_count\": 1,\n  \"mime_type\": \"video/mp4\",\n  \"file_name\": \"video.mp4\",\n  \"file_type\": \"video\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{base_url}}/upload/{{upload_id}}/complete",
+              "host": ["{{base_url}}"],
+              "path": ["upload", "{{upload_id}}", "complete"]
+            },
+            "description": "Finalize the upload. Concatenates chunks, saves file, updates quota."
+          }
+        },
+        {
+          "name": "Delete File (Soft)",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/files/{{file_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["files", "{{file_id}}"]
+            },
+            "description": "Soft-delete a file. Reclaims quota immediately. Restorable within 90d."
+          }
+        },
+        {
+          "name": "Restore File",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/files/{{file_id}}/restore",
+              "host": ["{{base_url}}"],
+              "path": ["files", "{{file_id}}", "restore"]
+            },
+            "description": "Restore a soft-deleted file."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Downloads",
+      "item": [
+        {
+          "name": "Download from URL",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"https://www.youtube.com/watch?v=...\",\n  \"passphrase\": \"my-secret-passphrase\",\n  \"format\": \"bv*+ba/b\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{base_url}}/downloads",
+              "host": ["{{base_url}}"],
+              "path": ["downloads"]
+            },
+            "description": "Download media from a URL via yt-dlp, encrypt with AES-256-CTR + per-chunk HMAC, store. Passphrase is optional (auto-generated if omitted). Format defaults to bv*+ba/b; use 'bestaudio' for audio-only."
+          }
+        },
+        {
+          "name": "Download File",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/files/{{file_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["files", "{{file_id}}"]
+            },
+            "description": "Download a file with HTTP Range support (206 Partial Content). Unencrypted files get inline MIME type. Encrypted files get application/octet-stream — client must decrypt locally."
+          }
+        },
+        {
+          "name": "Download Thumbnail",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/thumbnails/{{file_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["thumbnails", "{{file_id}}"]
+            },
+            "description": "Download encrypted thumbnail for a file. Client must decrypt locally with the parent file's key."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Folders",
+      "item": [
+        {
+          "name": "Create Folder",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"My Folder\",\n  \"parent_id\": null\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{base_url}}/folders",
+              "host": ["{{base_url}}"],
+              "path": ["folders"]
+            },
+            "description": "Create a new folder. Omit parent_id or set to null for a root folder."
+          }
+        },
+        {
+          "name": "List Folders",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/folders",
+              "host": ["{{base_url}}"],
+              "path": ["folders"]
+            },
+            "description": "List all folders owned by the current user."
+          }
+        },
+        {
+          "name": "Get Folder Contents",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/folders/{{folder_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["folders", "{{folder_id}}"]
+            },
+            "description": "Get folder contents (files + sub-folders). Accessible by owner or any user with a shared permission."
+          }
+        },
+        {
+          "name": "List Shared Folders",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/folders/shared",
+              "host": ["{{base_url}}"],
+              "path": ["folders", "shared"]
+            },
+            "description": "List folders shared with the current user by other users."
+          }
+        },
+        {
+          "name": "Update Folder",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Renamed Folder\",\n  \"parent_id\": null\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{base_url}}/folders/{{folder_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["folders", "{{folder_id}}"]
+            },
+            "description": "Rename or move a folder. Omit name to keep current name. Set parent_id to null to move to root."
+          }
+        },
+        {
+          "name": "Delete Folder",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/folders/{{folder_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["folders", "{{folder_id}}"]
+            },
+            "description": "Delete a folder and all its contents recursively. Removes sharing permissions. Reclaims quota."
+          }
+        },
+        {
+          "name": "Share Folder",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"user_id\": \"target_user_id\",\n  \"permission\": \"view\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{base_url}}/folders/{{folder_id}}/share",
+              "host": ["{{base_url}}"],
+              "path": ["folders", "{{folder_id}}", "share"]
+            },
+            "description": "Share a folder with another user. Only the folder owner can share. Permission: 'view' or 'write'."
+          }
+        },
+        {
+          "name": "Revoke Share Folder",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/folders/{{folder_id}}/share?user_id=target_user_id",
+              "host": ["{{base_url}}"],
+              "path": ["folders", "{{folder_id}}", "share"],
+              "query": [
+                { "key": "user_id", "value": "target_user_id" }
+              ]
+            },
+            "description": "Revoke a user's access to a shared folder. Only the folder owner can revoke."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Shares",
+      "item": [
+        {
+          "name": "Create Share Link",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"resource_type\": \"file\",\n  \"resource_id\": \"{{file_id}}\",\n  \"permission\": \"view\",\n  \"expires_in_hours\": 24\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{base_url}}/shares",
+              "host": ["{{base_url}}"],
+              "path": ["shares"]
+            },
+            "description": "Create a share link for a file or folder. Omit expires_in_hours for no expiry."
+          }
+        },
+        {
+          "name": "Access Share",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/shares/{{share_token}}",
+              "host": ["{{base_url}}"],
+              "path": ["shares", "{{share_token}}"]
+            },
+            "description": "Access a shared resource by token. No auth required for view-permission shares."
+          }
+        },
+        {
+          "name": "Revoke Share Link",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "X-Session-ID", "value": "{{session_id}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/shares/{{share_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["shares", "{{share_id}}"]
+            },
+            "description": "Revoke a share link."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Admin",
+      "item": [
+        {
+          "name": "Get User Quota",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{admin_token}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/admin/users/{{user_id}}/quota",
+              "host": ["{{base_url}}"],
+              "path": ["admin", "users", "{{user_id}}", "quota"]
+            },
+            "description": "Get a user's storage quota. Requires admin token from PocketBase."
+          }
+        },
+        {
+          "name": "Set User Quota",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{admin_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quota_bytes\": 107374182400\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{base_url}}/admin/users/{{user_id}}/quota",
+              "host": ["{{base_url}}"],
+              "path": ["admin", "users", "{{user_id}}", "quota"]
+            },
+            "description": "Set a user's storage quota."
+          }
+        },
+        {
+          "name": "Set User Tier",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{admin_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tier\": \"pro\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{base_url}}/admin/users/{{user_id}}/tier",
+              "host": ["{{base_url}}"],
+              "path": ["admin", "users", "{{user_id}}", "tier"]
+            },
+            "description": "Change a user's tier (e.g. 'free', 'pro')."
+          }
+        },
+        {
+          "name": "Cleanup",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{admin_token}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/admin/cleanup",
+              "host": ["{{base_url}}"],
+              "path": ["admin", "cleanup"]
+            },
+            "description": "Trigger soft-delete and hard-delete cleanup jobs asynchronously."
+          }
+        },
+        {
+          "name": "Stats",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{admin_token}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/admin/stats",
+              "host": ["{{base_url}}"],
+              "path": ["admin", "stats"]
+            },
+            "description": "Server health check."
+          }
+        }
+      ]
+    }
+  ]
+}

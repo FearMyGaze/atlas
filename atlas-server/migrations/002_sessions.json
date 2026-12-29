@@ -1,0 +1,25 @@
+{
+	"sessions": {
+		"name": "sessions",
+		"type": "base",
+		"system": false,
+		"schema": [
+			{ "name": "user_id", "type": "text", "required": true },
+			{ "name": "device_name", "type": "text", "required": true },
+			{ "name": "token_hash", "type": "text", "required": true, "unique": true },
+			{ "name": "ip", "type": "text", "required": false },
+			{ "name": "user_agent", "type": "text", "required": false },
+			{ "name": "approved", "type": "bool", "required": false },
+			{ "name": "created_at", "type": "date", "required": true }
+		],
+		"indexes": [
+			"CREATE INDEX idx_sessions_user_id ON sessions (user_id)",
+			"CREATE UNIQUE INDEX idx_sessions_token_hash ON sessions (token_hash)"
+		],
+		"listRule": null,
+		"viewRule": null,
+		"createRule": null,
+		"updateRule": null,
+		"deleteRule": null
+	}
+}

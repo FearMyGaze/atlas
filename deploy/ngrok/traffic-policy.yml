@@ -1,0 +1,13 @@
+# Edge protection for the ngrok tunnel. This is a second layer in front of
+# the app's own per-IP rate limiting.
+on_http_request:
+  - name: rate-limit-api-per-ip
+    actions:
+      - type: rate-limit
+        config:
+          name: atlas-edge-rate-limit
+          algorithm: sliding_window
+          capacity: 120
+          rate: 60s
+          bucket_key:
+            - conn.client_ip

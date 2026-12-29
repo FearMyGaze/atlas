@@ -1,0 +1,8 @@
+{
+  "key": "a8433fb14939fab1d450aa5c94bdcdf5abd57501ecd3cbbfab3fbfa12a6487fab97d584a8c7b97de62d46d2fe6210d3355927e819d9b528fd905fd6c1ea2532c",
+  "passphrase": "atlas-go-rust-cross-test",
+  "plain_pattern": "byte((i*31+7)%251)",
+  "plaintext_sha256": "f46e08f14c78c76658545a17b69bb620829d47050eb1cb66b1c03090f71a4f48",
+  "plaintext_size": 1060921,
+  "salt": "000102030405060708090a0b0c0d0e0f"
+}

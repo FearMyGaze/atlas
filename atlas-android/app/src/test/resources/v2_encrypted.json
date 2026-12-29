@@ -1,0 +1,9 @@
+{
+  "key": "6897c6b4a3dc6a438646639fb165de638425ce0307a357c0ef6274fc45cea24706a09008112fce0a02bc9aea5018cbb85b393051a66b0c5ded502eae13f10de8",
+  "passphrase": "atlas-rust-android-cross-test",
+  "plain_pattern": "byte((i*31+7)%251)",
+  "plaintext_sha256": "0e7baa74e750c4941924ee226f1a65e66709b09fac2d97d1f802d3e36846617a",
+  "plaintext_size": 1049093,
+  "salt": "000102030405060708090a0b0c0d0e0f",
+  "encrypted_size": 1049189
+}
