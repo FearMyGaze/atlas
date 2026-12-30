@@ -53,18 +53,10 @@ class AtlasPreferences(context: Context) {
   private fun normalize(state: StoredState): StoredState {
     val auth = state.auth?.takeIf { it.token.isNotBlank() && it.sessionId.isNotBlank() }
     val bundledServerUrl = BuildConfig.DEFAULT_SERVER_URL.trim()
-    val previousBundled = state.bundledServerUrl.trim()
     val currentServerUrl = state.serverUrl.trim()
-    // Follow local.properties when it changes (or when upgrading from a
-    // version that did not record the bundled default), while preserving a URL
-    // the user manually entered in the app.
-    val resolvedServerUrl = when {
-      bundledServerUrl.isEmpty() -> currentServerUrl
-      currentServerUrl.isEmpty() -> bundledServerUrl
-      bundledServerUrl != previousBundled &&
-        (previousBundled.isEmpty() || currentServerUrl == previousBundled) -> bundledServerUrl
-      else -> currentServerUrl
-    }
+    // The server URL is static and bundled at build time; always follow it so
+    // old or manually-entered URLs do not linger after an upgrade.
+    val resolvedServerUrl = if (bundledServerUrl.isEmpty()) currentServerUrl else bundledServerUrl
     return state.copy(
       serverUrl = resolvedServerUrl,
       bundledServerUrl = bundledServerUrl,

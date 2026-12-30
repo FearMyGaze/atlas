@@ -1,0 +1,54 @@
+# Remote access override for Tailscale running in Docker.
+#
+# Usage:
+#   make docker-up-tailscale
+# or:
+#   TS_AUTH_KEY=... docker compose --project-directory . --env-file .env \
+#     -f deploy/docker-compose.yml -f deploy/docker-compose.tailscale.yml up -d
+#
+# This override enforces the same remote hardening as the ngrok override
+# (database session approval, rate limiting, no public registration) and adds
+# a Tailscale sidecar using userspace networking, so it works on hosts without
+# /dev/net/tun (macOS/OrbStack/Docker Desktop). Tailscale Serve terminates
+# HTTPS for atlas.<tailnet>.ts.net and proxies to the app container. The app
+# and PocketBase host ports stay bound to loopback only.
+#
+# Before first start:
+#   1. Enable MagicDNS and HTTPS Certificates in the Tailscale admin console.
+#   2. Either set TS_AUTH_KEY in .env to a Tailscale auth key, or leave it empty
+#      and authenticate interactively via the URL printed in the tailscale logs.
+#   3. Approve new login sessions in the PocketBase admin UI as usual.
+services:
+  app:
+    environment:
+      REQUIRE_APPROVED_SESSIONS: "true"
+      AUTO_APPROVE_SESSIONS: "false"
+      DISABLE_RATE_LIMIT: "false"
+      DISABLE_BROWSER_BLOCK: "false"
+      DISABLE_ENCRYPTION: "false"
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
+
+  tailscale:
+    image: tailscale/tailscale:latest
+    hostname: ${TS_HOSTNAME:-atlas}
+    environment:
+      - TS_AUTH_KEY=${TS_AUTH_KEY:-}
+      - TS_AUTH_ONCE=true
+      - TS_HOSTNAME=${TS_HOSTNAME:-atlas}
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_USERSPACE=true
+      - TS_ACCEPT_DNS=false
+      - TS_SERVE_CONFIG=/config/serve.json
+    volumes:
+      - ts_data:/var/lib/tailscale
+      - ./deploy/tailscale:/config:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      - app
+    restart: unless-stopped
+
+volumes:
+  ts_data:

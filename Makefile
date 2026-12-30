@@ -1,7 +1,10 @@
-.PHONY: build run docker-up docker-up-remote docker-down docker-build docker-logs docker-rebuild clean tests test lint vet fmt fmt-check tidy access-ips storage-status
+.PHONY: build run docker-up docker-up-remote docker-up-tailscale docker-up-cloudflare docker-up-cloudflare-quick cloudflare-url docker-down docker-build docker-logs docker-rebuild clean tests test lint vet fmt fmt-check tidy access-ips storage-status
 
 COMPOSE := ./deploy/compose.sh
 REMOTE_COMPOSE := ./deploy/compose.sh --remote
+TAILSCALE_COMPOSE := ./deploy/compose.sh --tailscale
+CLOUDFLARE_COMPOSE := ./deploy/compose.sh --cloudflare
+CLOUDFLARE_QUICK_COMPOSE := ./deploy/compose.sh --cloudflare-quick
 
 build:
 	cargo build --release --manifest-path atlas-server/Cargo.toml
@@ -16,10 +19,22 @@ docker-up:
 	$(COMPOSE) up -d
 
 docker-up-remote:
-	$(REMOTE_COMPOSE) up -d
+	$(REMOTE_COMPOSE) up -d --remove-orphans
+
+docker-up-tailscale:
+	$(TAILSCALE_COMPOSE) up -d --remove-orphans
+
+docker-up-cloudflare:
+	$(CLOUDFLARE_COMPOSE) up -d --remove-orphans
+
+docker-up-cloudflare-quick:
+	$(CLOUDFLARE_QUICK_COMPOSE) up -d --remove-orphans
+
+cloudflare-url:
+	@docker logs atlas-cloudflared-1 2>&1 | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -n 1
 
 docker-down:
-	$(COMPOSE) down
+	$(COMPOSE) down --remove-orphans
 
 docker-logs:
 	$(COMPOSE) logs -f

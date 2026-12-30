@@ -6,9 +6,6 @@ plugins {
   alias(libs.plugins.kotlin.compose)
 }
 
-// Read the default server URL from local.properties so it can be changed
-// without editing source code. Example:
-//   atlas.serverUrl=https://your-tunnel.ngrok-free.dev
 val localProperties = Properties().apply {
   val contents = providers
     .fileContents(rootProject.layout.projectDirectory.file("local.properties"))
@@ -28,12 +25,12 @@ val defaultServerUrl = localProperties
 
 android {
   namespace = "com.atlas.app"
-  compileSdk = 36
+  compileSdk = 37
 
   defaultConfig {
     applicationId = "com.atlas.app"
     minSdk = 26
-    targetSdk = 36
+    targetSdk = 37
     versionCode = 1
     versionName = "1.0.0"
     buildConfigField("String", "DEFAULT_SERVER_URL", "\"$defaultServerUrl\"")

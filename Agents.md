@@ -8,7 +8,7 @@ Zero-knowledge encrypted file storage backend. Rust server (Axum + Tokio) + Pock
 - **Database**: PocketBase (separate Docker container, admin UI on :8090)
 - **Auth**: PocketBase token-based auth
 - **Storage**: Local encrypted filesystem
-- **Networking**: Tailscale (production profile) or ngrok remote override with database session approval
+- **Networking**: Cloudflare Tunnel named (`deploy/docker-compose.cloudflare.yml`, `make docker-up-cloudflare`) or quick (`deploy/docker-compose.cloudflare-quick.yml`, `make docker-up-cloudflare-quick`, no account, random restart-changing `trycloudflare.com` URL), Tailscale Docker userspace override (`deploy/docker-compose.tailscale.yml`, `make docker-up-tailscale`), or ngrok remote override (`deploy/docker-compose.remote.yml`), all with database session approval
 
 ## Code Structure
 ```
@@ -48,9 +48,12 @@ atlas-server/migrations/          — PocketBase collection schemas (JSON/JS)
 deploy/
   docker-compose.yml        — base local stack (loopback-bound ports)
   docker-compose.remote.yml — ngrok + require approved sessions override
+  docker-compose.cloudflare.yml — Cloudflare named tunnel (token) + require approved sessions override
+  docker-compose.cloudflare-quick.yml — Cloudflare quick tunnel (random URL, no account) + require approved sessions override
+  docker-compose.tailscale.yml — Tailscale userspace sidecar + require approved sessions override
   ngrok/traffic-policy.yml  — ngrok edge per-IP rate limit
   pocketbase/               — pinned PocketBase image + entrypoint
-  tailscale/                — Tailscale serve config
+  tailscale/serve.json      — Tailscale Serve HTTPS -> app:8080 config (${TS_CERT_DOMAIN})
 docs/
   API.md                    — HTTP API reference
   SECURITY.md               — access tracking, audit notes, operations checklist
@@ -186,7 +189,17 @@ docs/
 # Start PocketBase + Rust app
 make docker-up
 
-# Start with ngrok + database session approval
+# Start with Cloudflare quick tunnel (no account, random URL) + database session approval
+make docker-up-cloudflare-quick
+make cloudflare-url
+
+# Or start with Cloudflare named tunnel (CLOUDFLARE_TUNNEL_TOKEN in .env) + database session approval
+make docker-up-cloudflare
+
+# Or start with Tailscale in Docker + database session approval
+make docker-up-tailscale
+
+# Or start with ngrok + database session approval
 make docker-up-remote
 
 # Or run directly (needs PocketBase running, ffmpeg installed)
@@ -210,6 +223,9 @@ cargo build --release
 - **`atlas-server/Dockerfile.test`**: `rust:1-alpine`-based with build-base + yt-dlp. Runs `cargo test` via `make tests`
 - **`deploy/pocketbase/Dockerfile`**: builds PocketBase `0.22.57` from the official GitHub release zip with `checksums.txt` verification; `deploy/pocketbase/entrypoint.sh` repairs existing volume ownership (using only `CHOWN`/`SETUID`/`SETGID` capabilities), drops to non-root uid 1000 via `su-exec`, and creates/updates the admin from `PB_ADMIN_*`.
 - **`deploy/docker-compose.remote.yml`**: adds the `ngrok/ngrok:latest` agent forwarding to `app:8080` with `deploy/ngrok/traffic-policy.yml` and sets `REQUIRE_APPROVED_SESSIONS=true`, `DISABLE_RATE_LIMIT=false`, and `ALLOW_REGISTRATION` default `false`. Base compose remains local-oriented.
+- **`deploy/docker-compose.cloudflare.yml`**: adds a `cloudflare/cloudflared:latest` connector running the token-based named tunnel (`TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}`) and applies the same remote hardening without starting ngrok/Tailscale. Users need no extra app; public hostname is configured in Cloudflare Zero Trust and points at `http://app:8080`.
+- **`deploy/docker-compose.cloudflare-quick.yml`**: same hardening, but runs `cloudflared tunnel --no-autoupdate --url http://app:8080` for a no-account quick tunnel. URL is random and changes on container restart; `make cloudflare-url` greps it from `atlas-cloudflared-1` logs.
+- **`deploy/docker-compose.tailscale.yml`**: adds a `tailscale/tailscale:latest` sidecar using userspace networking (`TS_USERSPACE=true`, no `/dev/net/tun`, `cap_drop: ALL`), persistent `ts_data` volume, `TS_AUTH_ONCE=true`, and `TS_SERVE_CONFIG=/config/serve.json` (HTTPS for `${TS_CERT_DOMAIN}` -> `http://app:8080`). Applies the same remote hardening as the ngrok override without starting ngrok.
 - **PocketBase pin**: why 0.22.57: it backports GHSA-84vh-m24q-wjjx (fixed upstream in 0.22.48) and other DoS/security fixes while staying on the 0.22 schema/API line the app targets. The muchobien Docker image stops at 0.22.32, so the project builds the official binary itself.
 
 ## PocketBase Setup
@@ -252,7 +268,7 @@ Admin UI at `http://localhost:8090/_/`. Use `atlas-server/migrations/001_collect
 - Share hardening: only owners can create/revoke shares; token format is validated before PocketBase filter lookups; expiry defaults to 7 days, max 30 days, invalid expiry fails closed; folder shares verify the folder owner matches the share owner.
 - `Content-Disposition` filenames are sanitized and RFC 5987 encoded.
 - Session approval: when `REQUIRE_APPROVED_SESSIONS=true`, `AuthUser` checks the PocketBase `sessions` record `approved` flag after token/session ownership validation and verifies the session token hash matches the presented JWT (token refresh rebinds the hash) and rejects unapproved sessions with `403 SESSION_NOT_APPROVED`. New sessions are created with `approved=false`; pending sessions per user are capped at 10. For local testing, `AUTO_APPROVE_SESSIONS=true` creates sessions with `approved=true` and treats existing pending sessions as approved (never enable in remote/production). Admins approve via PocketBase UI or `POST /admin/sessions/{id}/approve` (admin token); `GET /admin/sessions` lists sessions and `DELETE /admin/sessions/{id}` revokes. The `approved` bool field is auto-added to the `sessions` collection on startup and in `atlas-server/migrations/002_sessions.json`.
-- Remote access: ngrok override terminates TLS and forwards to `app:8080`; do not expose PocketBase (`8090`) or bypass session approval. `NGROK_AUTHTOKEN` must be set in `.env` and never committed. `deploy/docker-compose.remote.yml` forces `REQUIRE_APPROVED_SESSIONS=true`, `AUTO_APPROVE_SESSIONS=false`, `DISABLE_RATE_LIMIT=false`, `DISABLE_ENCRYPTION=false`, defaults `ALLOW_REGISTRATION=false`, and applies `deploy/ngrok/traffic-policy.yml` rate limiting. Startup refuses default/weak/empty PocketBase admin credentials when `REQUIRE_APPROVED_SESSIONS=true`.
+- Remote access: Cloudflare overrides terminate TLS at Cloudflare and tunnel to `app:8080` (named requires `CLOUDFLARE_TUNNEL_TOKEN`, public hostname service `http://app:8080`; quick uses no token and gives a random restart-changing `trycloudflare.com` URL); ngrok override terminates TLS and forwards to `app:8080`; Tailscale override terminates HTTPS via Tailscale Serve (MagicDNS + HTTPS Certificates required) and proxies to `app:8080`. Do not expose PocketBase (`8090`) or bypass session approval, and do not combine Tailscale Serve with Funnel. `NGROK_AUTHTOKEN`, `CLOUDFLARE_TUNNEL_TOKEN`, and `TS_AUTH_KEY` must be set in `.env` as needed and never committed. All remote overrides force `REQUIRE_APPROVED_SESSIONS=true`, `AUTO_APPROVE_SESSIONS=false`, `DISABLE_RATE_LIMIT=false`, `DISABLE_ENCRYPTION=false`, and default `ALLOW_REGISTRATION=false`; ngrok also applies `deploy/ngrok/traffic-policy.yml`. Startup refuses default/weak/empty PocketBase admin credentials when `REQUIRE_APPROVED_SESSIONS=true`.
 - Container/deployment hardening: published Compose ports bind to `127.0.0.1` only; app runs as non-root uid 1000 with read-only rootfs, `no-new-privileges`, and `cap_drop: ALL`; PocketBase image is built from the official 0.22.57 release with checksum verification (`deploy/pocketbase/Dockerfile`) and its server runs as non-root uid 1000 after volume ownership repair (minimum `CHOWN`/`SETUID`/`SETGID` entrypoint capabilities).
 - Timeout settings: values loaded into `Config` from `READ_TIMEOUT`, `WRITE_TIMEOUT`, `IDLE_TIMEOUT`, `READ_HEADER_TIMEOUT`, `DOWNLOAD_TIMEOUT_SECONDS`.
 - Path traversal: all userID/fileID/share token values validated before filesystem/PocketBase use.
@@ -272,11 +288,12 @@ Admin UI at `http://localhost:8090/_/`. Use `atlas-server/migrations/001_collect
 - Preserve API/error/crypto parity with `API.md` and see `RUST_MIGRATION_AGENT.md` for migration invariants
 
 ## Tailscale Notes
-- Server runs as the only Tailscale device (production profile)
-- App-level users authenticate via PocketBase (unlimited)
-- Tailscale serves as secure tunnel; no port exposure needed
+- Remote override: `make docker-up-tailscale` (Tailscale runs as a Docker sidecar in userspace networking mode, usable on macOS/OrbStack without `/dev/net/tun`)
+- Enable MagicDNS and HTTPS Certificates in the Tailscale admin console; clients use `https://atlas.<tailnet>.ts.net` (configurable via `TS_HOSTNAME`)
+- App-level users authenticate via PocketBase (unlimited); approve sessions in PocketBase as in ngrok remote mode
+- Tailscale serves as a tailnet-private tunnel; no public port exposure needed and no per-GB traffic fees on the free personal plan
 
 ## ngrok / Session Approval Notes
-- Remote override: `make docker-up-remote`
+- Remote overrides: `make docker-up-cloudflare-quick`, `make docker-up-cloudflare`, `make docker-up-tailscale`, or `make docker-up-remote` (ngrok); all use `--remove-orphans` so only one ingress runs at a time
 - New sessions are stored in PocketBase `sessions` with `approved=false`; protected routes return `403 SESSION_NOT_APPROVED` until an admin approves via PocketBase UI or `POST /admin/sessions/{id}/approve`
 - `REQUIRE_APPROVED_SESSIONS=false` (default local mode) disables the approval check; true in the remote override

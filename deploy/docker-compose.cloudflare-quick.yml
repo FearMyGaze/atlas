@@ -1,0 +1,38 @@
+# Remote access override for a Cloudflare Quick Tunnel (no account/domain).
+#
+# Usage:
+#   make docker-up-cloudflare-quick
+# or:
+#   docker compose --project-directory . --env-file .env \
+#     -f deploy/docker-compose.yml \
+#     -f deploy/docker-compose.cloudflare-quick.yml up -d
+#
+# This exposes the app through a random https://<random>.trycloudflare.com URL.
+# The URL changes whenever the cloudflared container restarts. It applies the
+# same remote hardening as the other remote overrides (database session
+# approval, rate limiting, no public registration). The app and PocketBase host
+# ports stay bound to loopback only.
+services:
+  app:
+    environment:
+      REQUIRE_APPROVED_SESSIONS: "true"
+      AUTO_APPROVE_SESSIONS: "false"
+      DISABLE_RATE_LIMIT: "false"
+      DISABLE_BROWSER_BLOCK: "false"
+      DISABLE_ENCRYPTION: "false"
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command:
+      - tunnel
+      - --no-autoupdate
+      - --url
+      - http://app:8080
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      - app
+    restart: unless-stopped

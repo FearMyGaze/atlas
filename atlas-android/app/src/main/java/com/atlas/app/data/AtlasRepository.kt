@@ -96,11 +96,6 @@ class AtlasRepository(private val context: Context) {
     }
   }
 
-  fun setServerUrl(rawUrl: String) {
-    val normalized = AtlasApi.normalizeServerUrl(rawUrl)
-    update { it.copy(serverUrl = normalized) }
-  }
-
   // --- Auth ---
 
   suspend fun login(email: String, password: String, deviceName: String): StoredAuth {

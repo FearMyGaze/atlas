@@ -81,26 +81,6 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  tailscale:
-    profiles: ["production"]
-    image: tailscale/tailscale:latest
-    hostname: atlas
-    environment:
-      - TS_AUTH_KEY=${TS_AUTH_KEY:-}
-      - TS_STATE_DIR=/var/lib/tailscale
-      - TS_USERSPACE=false
-      - TS_SERVE_CONFIG=/config/serve.json
-    volumes:
-      - ts_data:/var/lib/tailscale
-      - /dev/net/tun:/dev/net/tun
-      - ./deploy/tailscale:/config:ro
-    cap_add:
-      - NET_ADMIN
-      - NET_RAW
-    depends_on:
-      - app
-    restart: unless-stopped
-
   pocketbase:
     # Build from the official PocketBase 0.22.x release binary so we can pin
     # 0.22.57 (schema API compatible with the app and includes security fixes
@@ -139,6 +119,3 @@ services:
       retries: 15
       start_period: 5s
     restart: unless-stopped
-
-volumes:
-  ts_data:

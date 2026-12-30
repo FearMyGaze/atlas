@@ -145,24 +145,9 @@ class AtlasViewModel(application: Application) : AndroidViewModel(application) {
     _authInfo.value = null
   }
 
-  fun setServerUrl(raw: String) {
-    try {
-      repository.setServerUrl(raw)
-      _authError.value = null
-    } catch (e: Throwable) {
-      _authError.value = e.message ?: "Invalid server URL"
-    }
-  }
-
   private fun deviceName(): String = "Atlas Android (${Build.MODEL ?: "device"})"
 
-  fun submitAuth(registering: Boolean, rawServerUrl: String, email: String, password: String) {
-    try {
-      repository.setServerUrl(rawServerUrl)
-    } catch (e: Throwable) {
-      _authError.value = e.message ?: "Invalid server URL"
-      return
-    }
+  fun submitAuth(registering: Boolean, email: String, password: String) {
     if (registering) register(email, password) else login(email, password)
   }
 

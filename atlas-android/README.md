@@ -4,10 +4,11 @@ Kotlin + Jetpack Compose (Material 3) client for the Atlas zero-knowledge storag
 
 ## Features
 
-- Register / sign in with configurable server URL (HTTPS for remote servers;
-  cleartext HTTP allowed for localhost/`10.0.2.2`/private LAN addresses, with
-  debug builds permitting cleartext traffic), JWT refresh, and session approval
-  handling (polls `GET /auth/me` until an admin approves the device).
+- Register / sign in using the server URL bundled at build time (HTTPS for
+  remote servers; cleartext HTTP allowed for localhost/`10.0.2.2`/private LAN
+  addresses, with debug builds permitting cleartext traffic), JWT refresh, and
+  session approval handling (polls `GET /auth/me` until an admin approves the
+  device).
 - Client-side encryption for uploads: Argon2id (32 MiB, t=2, p=4) +
   XChaCha20-Poly1305 chunked AEAD (Atlas v2) applied before any bytes leave the
   device. A random passphrase and salt are generated per file and kept in
@@ -70,15 +71,12 @@ Kotlin + Jetpack Compose (Material 3) client for the Atlas zero-knowledge storag
 
 Requirements: JDK 17+ (Gradle wrapper 9.8.2) and Android SDK with platform 36.
 Create `local.properties` with `sdk.dir=/path/to/Android/sdk` if needed.
-Set the default server URL (prefilled on the sign-in screen and used for new
-installs) in `local.properties`; edit it there and rebuild if the URL changes:
+Set the static server URL (used for all sign-in/sign-up requests) in
+`local.properties`; edit it there and rebuild if the URL changes:
 
 ```properties
-atlas.serverUrl=https://your-server.example.com
+atlas.serverUrl=https://atlas.teelaylay.party
 ```
-
-A URL manually entered in the app is preserved unless the value in
-`local.properties` changes.
 
 ```bash
 ./gradlew testDebugUnitTest assembleDebug

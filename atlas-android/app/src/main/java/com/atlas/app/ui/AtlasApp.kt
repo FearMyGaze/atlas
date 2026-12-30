@@ -217,7 +217,7 @@ fun AtlasApp(vm: AtlasViewModel) {
   ) {
     val auth = state.auth
     when {
-      auth == null || state.serverUrl.isBlank() -> AuthScreen(vm, state)
+      auth == null || state.serverUrl.isBlank() -> AuthScreen(vm)
       !auth.sessionApproved -> PendingScreen(vm, auth)
       else -> MainNavigator(vm)
     }

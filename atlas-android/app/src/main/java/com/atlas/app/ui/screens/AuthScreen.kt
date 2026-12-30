@@ -31,15 +31,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.atlas.app.AtlasViewModel
 import com.atlas.app.data.PasswordPolicy
-import com.atlas.app.data.StoredState
 
 @Composable
-fun AuthScreen(vm: AtlasViewModel, state: StoredState) {
+fun AuthScreen(vm: AtlasViewModel) {
   val busy by vm.authBusy.collectAsState()
   val error by vm.authError.collectAsState()
 
   var registering by remember { mutableStateOf(false) }
-  var serverUrl by remember(state.serverUrl) { mutableStateOf(state.serverUrl) }
   var email by remember { mutableStateOf("") }
   var password by remember { mutableStateOf("") }
   var localError by remember { mutableStateOf<String?>(null) }
@@ -69,19 +67,6 @@ fun AuthScreen(vm: AtlasViewModel, state: StoredState) {
       )
       Spacer(Modifier.height(28.dp))
 
-      OutlinedTextField(
-        value = serverUrl,
-        onValueChange = { serverUrl = it; localError = null },
-        label = { Text("Server URL") },
-        placeholder = { Text("https://atlas.example.com") },
-        supportingText = {
-          Text("HTTPS required for remote servers; HTTP allowed for localhost/LAN (e.g. http://10.0.2.2:8080 on an emulator)")
-        },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-        modifier = Modifier.fillMaxWidth(),
-      )
-      Spacer(Modifier.height(8.dp))
       OutlinedTextField(
         value = email,
         onValueChange = { email = it; localError = null },
@@ -118,9 +103,7 @@ fun AuthScreen(vm: AtlasViewModel, state: StoredState) {
       Button(
         onClick = {
           localError = null
-          if (serverUrl.isBlank()) {
-            localError = "Enter the server URL"
-          } else if (email.isBlank() || !email.contains('@')) {
+          if (email.isBlank() || !email.contains('@')) {
             localError = "Enter a valid email address"
           } else if (password.isEmpty()) {
             localError = "Enter your password"
@@ -132,7 +115,7 @@ fun AuthScreen(vm: AtlasViewModel, state: StoredState) {
           ) {
             localError = "Password must be ${PasswordPolicy.MIN_LENGTH}-${PasswordPolicy.MAX_LENGTH} characters"
           } else {
-            vm.submitAuth(registering, serverUrl, email, password)
+            vm.submitAuth(registering, email, password)
           }
         },
         enabled = !busy,

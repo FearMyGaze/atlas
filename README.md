@@ -7,7 +7,7 @@ Zero-knowledge encrypted file storage backend. Server-side URL downloads are enc
 - **Language**: Rust (edition 2021) with Axum + Tokio in `atlas-server/src/`
 - **Database**: [PocketBase](https://pocketbase.io) (auth, metadata, admin UI on `:8090`)
 - **Storage**: Local encrypted filesystem under `{DATA_PATH}/{userId}/{videos,sounds,images,docs,other,thumb,tmp}/` (mounted to `/data` in Docker)
-- **Networking**: [Tailscale](https://tailscale.com) (production profile) or [ngrok](https://ngrok.com) with database session approval (`deploy/docker-compose.remote.yml`)
+- **Networking**: [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/) named (`deploy/docker-compose.cloudflare.yml`, deployed at `https://atlas.teelaylay.party`) or quick (`deploy/docker-compose.cloudflare-quick.yml`), [Tailscale](https://tailscale.com) (`deploy/docker-compose.tailscale.yml`), or [ngrok](https://ngrok.com) (`deploy/docker-compose.remote.yml`), all with database session approval
 
 ## Key Features
 
@@ -33,9 +33,10 @@ Zero-knowledge encrypted file storage backend. Server-side URL downloads are enc
 atlas-server/              Rust backend crate, tests, PocketBase migrations, Dockerfiles
 deploy/              Compose files, ngrok policy, Tailscale config, PocketBase image
 docs/                API reference, migration guide, security/operations notes
-atlas-android/       Android client (Kotlin + Jetpack Compose)
+atlas-android/       Android client (Kotlin + Jetpack Compose, static server URL at build time)
 data/                Runtime encrypted file storage (gitignored contents)
 tmp/                 Runtime temp storage (gitignored contents)
+HANDOFF.md           Session continuity notes (current state, decisions, next steps)
 ```
 
 See `docs/SECURITY.md` for the security audit, per-IP access tracking, and remote-access checklist.
@@ -57,6 +58,145 @@ docker compose --project-directory . --env-file .env -f deploy/docker-compose.ym
 
 Runs PocketBase + app server. API at `http://127.0.0.1:8080`, PocketBase admin UI
 at `http://127.0.0.1:8090/_/`. Published ports bind to loopback only.
+
+### Remote Access with Cloudflare Tunnel (No App Required)
+
+Cloudflare Tunnel gives users a normal public HTTPS URL without installing
+Tailscale or exposing router ports. End users only install the Atlas app; app
+authentication, session approval, rate limiting, and encryption remain
+unchanged. Cloudflare's Free plan does not charge per GB, though heavy media
+traffic remains subject to Cloudflare's plan limits/terms and proxied
+streaming behavior.
+
+**Quick tunnel (no Cloudflare account or domain needed):**
+
+```bash
+make docker-up-cloudflare-quick
+make cloudflare-url   # prints the current https://<random>.trycloudflare.com URL
+```
+
+The quick tunnel uses `deploy/docker-compose.cloudflare-quick.yml`. The URL is
+random and changes whenever the `cloudflared` container restarts, so it is best
+for testing/MVP. It still removes orphaned ingress containers (ngrok, Tailscale)
+and applies the remote hardening. For temporary testing, set
+`atlas.serverUrl` in `atlas-android/local.properties` to the URL printed by
+`make cloudflare-url` and rebuild the app, then login and approve the session.
+Note: quick-tunnel DNS was previously returning NXDOMAIN/Error 1016 in this
+environment; the named tunnel below is the active working deployment.
+
+**Named tunnel (stable custom domain, still free; currently deployed):**
+
+The active deployment uses domain `teelaylay.party` with public URL
+`https://atlas.teelaylay.party`:
+
+1. Put a domain on Cloudflare nameservers (Free plan). Here: `teelaylay.party`
+   (active in Cloudflare).
+2. Create a remotely managed **cloudflared** tunnel (here named `atlas`) and
+   point its ingress at `http://app:8080` (the app container name on the Compose
+   network). This can be done in Cloudflare Zero Trust → Networks → Tunnels, or
+   with the `cf` CLI:
+
+   ```bash
+   cf tunnels create --config-source cloudflare --name atlas
+   cf tunnels config update <tunnel-id> --tunnel-config-ingress \
+     '[{"hostname":"atlas.teelaylay.party","service":"http://app:8080"},{"service":"http_status:404"}]'
+   cf dns records create --zone teelaylay.party --body \
+     '{"type":"CNAME","name":"atlas","content":"<tunnel-id>.cfargotunnel.com","proxied":true,"ttl":1}'
+   ```
+
+3. Add the tunnel token to `.env` (never commit it):
+
+   ```text
+   CLOUDFLARE_TUNNEL_TOKEN=<token from the Cloudflare dashboard or `cf tunnels token get <tunnel-id>`>
+   ```
+
+4. Set a strong unique `POCKETBASE_ADMIN_PASSWORD` (at least 12 characters, not
+   `changeme123`), then start Atlas:
+
+   ```bash
+   make docker-up-cloudflare
+   ```
+
+   Or directly:
+
+   ```bash
+   docker compose --project-directory . --env-file .env \
+     -f deploy/docker-compose.yml \
+     -f deploy/docker-compose.cloudflare.yml up -d
+   ```
+
+5. Configure the Android app's static server URL in
+   `atlas-android/local.properties` (no server URL field is shown on the
+   sign-in/sign-up screen) and rebuild:
+
+   ```properties
+   atlas.serverUrl=https://atlas.teelaylay.party
+   ```
+
+   Then login and approve the session. `curl -sS -o /dev/null -w '%{http_code}\n'
+   https://atlas.teelaylay.party/auth/me` should return `401` unauthenticated.
+   `make docker-logs` shows `app`/`pocketbase` logs; use
+   `docker logs atlas-cloudflared-1` for connector status.
+
+The Cloudflare overrides force `REQUIRE_APPROVED_SESSIONS=true`,
+`AUTO_APPROVE_SESSIONS=false`, `DISABLE_RATE_LIMIT=false`,
+`DISABLE_ENCRYPTION=false`, and default `ALLOW_REGISTRATION=false`. Published
+app and PocketBase ports stay bound to `127.0.0.1` only. `make docker-down`
+(and all remote `up` targets) use `--remove-orphans`, so only one ingress runs at
+a time. Never commit `CLOUDFLARE_TUNNEL_TOKEN` or `.env`.
+
+### Remote Access with Tailscale in Docker (Private, No Traffic Fees)
+
+Tailscale is the recommended remote option for large file transfers: it has no
+per-GB traffic charges on the free personal plan, requires no public port or
+port forwarding, and only devices in your tailnet can reach the server. The
+`tailscale` sidecar runs in **userspace networking mode** (`TS_USERSPACE=true`),
+so it works inside Docker on macOS/OrbStack without `/dev/net/tun` or extra
+capabilities. Tailscale Serve terminates HTTPS for
+`https://${TS_HOSTNAME}.<tailnet>.ts.net` and proxies to `app:8080`.
+
+Before starting Tailscale mode:
+
+1. In the Tailscale admin console, enable **MagicDNS** and **HTTPS
+   Certificates** (DNS settings).
+2. Add a Tailscale auth key to `.env` (Settings → Keys → Generate auth key;
+   reusable recommended), or leave `TS_AUTH_KEY` empty for the first start and
+   authenticate interactively using the URL printed in the container logs.
+   Optionally set `TS_HOSTNAME=atlas` (default) to choose the machine name.
+   Never commit `TS_AUTH_KEY` or `.env`.
+3. Set a strong unique `POCKETBASE_ADMIN_PASSWORD` (at least 12 characters, not
+   `changeme123`) in `.env`, as required in remote mode.
+4. Start Atlas with the Tailscale override (this also removes an orphaned ngrok
+   container if one was running):
+
+   ```bash
+   make docker-up-tailscale
+   ```
+
+   Or directly:
+
+   ```bash
+   docker compose --project-directory . --env-file .env \
+     -f deploy/docker-compose.yml \
+     -f deploy/docker-compose.tailscale.yml up -d
+   ```
+
+5. Install the Tailscale app on the phone, sign in to the same tailnet, and
+   connect. Set `atlas.serverUrl` in `atlas-android/local.properties` to
+   `https://atlas.<your-tailnet>.ts.net` (find the MagicDNS name with
+   `make docker-logs` or the Tailscale admin console) and rebuild the app, then
+   login as usual. New sessions still require approval in PocketBase
+   (`sessions.approved = true`) or via `POST /admin/sessions/{id}/approve`.
+
+The Tailscale override keeps `REQUIRE_APPROVED_SESSIONS=true`,
+`AUTO_APPROVE_SESSIONS=false`, `DISABLE_RATE_LIMIT=false`,
+`DISABLE_ENCRYPTION=false`, and defaults `ALLOW_REGISTRATION=false`. State is
+stored in the `ts_data` Compose volume, so the node stays logged in across
+restarts. To switch back to ngrok or local mode, run `make docker-down` first;
+`make docker-up-tailscale`, `make docker-up-cloudflare`, and
+`make docker-up-remote` use `--remove-orphans` so only one ingress runs at a
+time. All Tailscale clients must have the Tailscale app connected to the
+tailnet.
 
 ### Remote Access with ngrok (Database-Approved Sessions)
 
@@ -86,11 +226,16 @@ refuses to start with default/weak admin credentials or with
    ```
 
 3. The ngrok URL is shown in `make docker-logs` / `docker compose ... logs ngrok`
-   and in the ngrok dashboard (`https://dashboard.ngrok.com/endpoints`). Point the Atlas client at that HTTPS URL and login normally
+   and in the ngrok dashboard (`https://dashboard.ngrok.com/endpoints`). Set
+   `atlas.serverUrl` in `atlas-android/local.properties` to that HTTPS URL,
+   rebuild the app, and login normally
    (registration is disabled unless you set `ALLOW_REGISTRATION=true`; otherwise create users
    in the PocketBase admin UI). New sessions are created with `approved=false` in the
    PocketBase `sessions` collection. Until approved, protected endpoints return
    `403 SESSION_NOT_APPROVED`. Pending sessions are capped per user (10).
+   New Android builds use the static bundled URL from `local.properties`
+   (`https://atlas.teelaylay.party` currently); there is no editable Server URL
+   field on the sign-in/sign-up screen.
 4. Approve the new session. Either use the PocketBase admin UI
    (`http://localhost:8090/_/` → `sessions` collection → set `approved` to `true`),
    or call the admin endpoint with a PocketBase admin token:
@@ -109,14 +254,14 @@ refuses to start with default/weak admin credentials or with
 With `REQUIRE_APPROVED_SESSIONS=true`, every authenticated request validates the
 session record in PocketBase and checks its `approved` flag before reaching the
 handler. Login/register themselves are allowed so clients can obtain the pending
-session id. Without the remote override (`REQUIRE_APPROVED_SESSIONS=false`),
-local development works as before. The base Compose file does not run ngrok
-unless you use the remote override.
+session id. Without a remote override (`REQUIRE_APPROVED_SESSIONS=false`),
+local development works as before. The base Compose file does not run ngrok or
+Tailscale unless you use the corresponding override.
 
-In both base and remote Compose files, published ports bind to
+In base and remote Compose files, published ports bind to
 `127.0.0.1` only (`127.0.0.1:8080` for the API, `127.0.0.1:8090` for the
-PocketBase admin UI). Remote traffic must go through the ngrok/tunnel container,
-not a direct public port. The app container runs as a non-root user with a
+PocketBase admin UI). Remote traffic must go through the ngrok or Tailscale
+ingress container, not a direct public port. The app container runs as a non-root user with a
 read-only root filesystem, `no-new-privileges`, and all Linux capabilities
 dropped. The PocketBase service is built from the official PocketBase 0.22.57
 release binary with checksum verification (`deploy/pocketbase/Dockerfile`); its
@@ -153,7 +298,7 @@ rsync -a ./pb_data/ "/Volumes/ExternalHDD/atlas/pb_data/"
 
 # 4. Check resolved paths and recreate the containers
 make storage-status
-make docker-up  # or: make docker-up-remote
+make docker-up  # or: make docker-up-cloudflare / make docker-up-tailscale / make docker-up-remote
 ```
 
 The host paths are mounted as:
@@ -218,6 +363,38 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+## Android Client
+
+The Android client lives in `atlas-android/` (Kotlin + Jetpack Compose Material
+3, package `com.atlas.app`, minSdk 26). The server URL is static and configured
+at build time in `atlas-android/local.properties`:
+
+```properties
+atlas.serverUrl=https://atlas.teelaylay.party
+```
+
+The sign-in/sign-up screen has no editable Server URL field; it always uses the
+bundled URL, and existing stored/manually-entered server URLs are replaced with
+the bundled value on load. Remote URLs require HTTPS (release builds are
+HTTPS-only; debug builds allow cleartext HTTP for localhost/LAN testing).
+
+```bash
+cd atlas-android
+./gradlew testDebugUnitTest assembleDebug assembleRelease
+```
+
+On a connected phone:
+
+```bash
+adb devices
+adb -s <device> install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+See [atlas-android/README.md](atlas-android/README.md) for client features and
+build details. Account login password change, client-side encrypted key vault
+with recovery key, biometric lock, streaming Range playback, URL downloads,
+folder sharing, and public share links are implemented in the client.
+
 ## Configuration
 
 | Env Var | Default | Description |
@@ -234,6 +411,9 @@ cargo test
 | `REQUIRE_APPROVED_SESSIONS` | `false` | Require sessions to have `approved=true` in PocketBase before authenticated requests are allowed; remote override forces `true` |
 | `AUTO_APPROVE_SESSIONS` | `false` | Testing only: auto-approve newly created sessions and treat existing pending sessions as approved even when `REQUIRE_APPROVED_SESSIONS=true` |
 | `ALLOW_REGISTRATION` | `true` | Allow public `POST /auth/register`; remote override defaults to `false` |
+| `CLOUDFLARE_TUNNEL_TOKEN` | — | Cloudflare named-tunnel token (used by `deploy/docker-compose.cloudflare.yml`; not needed for quick tunnels) |
+| `TS_AUTH_KEY` | — | Tailscale auth key (used by `deploy/docker-compose.tailscale.yml`; leave empty for interactive login via container logs) |
+| `TS_HOSTNAME` | `atlas` | Tailscale machine name, resulting in `https://atlas.<tailnet>.ts.net` |
 | `NGROK_AUTHTOKEN` | — | ngrok agent authtoken (used by `deploy/docker-compose.remote.yml`) |
 | `ACCESS_LOG_PATH` | `/data/.atlas/access.jsonl` | Durable per-request IP access log (share tokens/query strings redacted) |
 | `ACCESS_LOG_MAX_BYTES` | `52428800` | Access log rotation threshold before rotating to `.1` |

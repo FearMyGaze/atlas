@@ -15,7 +15,7 @@ durable access log:
   share tokens (`/shares/<token>` is stored as `/shares/{redacted}`)
 
 The effective IP honors `X-Forwarded-For` only when the direct peer is a
-loopback/private-network reverse proxy (for example the ngrok sidecar), using
+loopback/private-network reverse proxy (for example the ngrok, Cloudflare, or Tailscale sidecar), using
 the rightmost forwarded entry. Public peers cannot spoof their IP.
 
 Admins can inspect aggregated stats through:
@@ -30,8 +30,9 @@ curl -H "Authorization: Bearer <admin_token>" \
 - Remote mode now fails closed if combined with `AUTO_APPROVE_SESSIONS=true` or
   `DISABLE_ENCRYPTION=true`; the remote Compose override explicitly forces both
   off.
-- App host port now binds to `127.0.0.1:8080` only (not `0.0.0.0`); public
-  access must go through the ngrok container.
+- App host port now binds to `127.0.0.1:8080` only (not `0.0.0.0`); remote
+  access must go through the ngrok, Cloudflare Tunnel, or Tailscale ingress
+  container.
 - Admin credentials in `.env` rotated to a strong non-default password (the
   PocketBase entrypoint updates the admin on restart).
 - Sessions bind the presented JWT to the stored `token_hash`; `POST /auth/refresh` rebinds the hash so revoked sessions cannot be reused with another session ID. Session metadata (device name / user agent) is capped before storage.
@@ -48,15 +49,22 @@ curl -H "Authorization: Bearer <admin_token>" \
 
 ## Residual Risks / Operational Checklist
 
-- Keep `.env` private; never commit `NGROK_AUTHTOKEN`, `.env`, `cookies.txt`, or
-  runtime `data/`.
+- Keep `.env` private; never commit `NGROK_AUTHTOKEN`, `TS_AUTH_KEY`,
+  `CLOUDFLARE_TUNNEL_TOKEN`, `.env`, `cookies.txt`, or runtime `data/`.
 - Use `REQUIRE_APPROVED_SESSIONS=true` in remote mode and approve device
   sessions explicitly in PocketBase (`sessions.approved = true`) or via
   `POST /admin/sessions/{id}/approve`.
 - Server-side URL downloads invoke `yt-dlp`/`ffmpeg`; keep the container image
   rebuilt regularly to pick up upstream security fixes.
-- The ngrok agent is the only intended public ingress. Do not publish PocketBase
-  port 8090 or app port 8080 to the internet.
+- The ngrok agent, Cloudflare Tunnel connector, or Tailscale Serve sidecar is
+  the only intended remote ingress; run only one at a time (`--remove-orphans`
+  on `up`). Cloudflare Tunnel is public (HTTPS terminated at Cloudflare edge);
+  keep session approval and rate limiting enabled, and use Cloudflare Access
+  if an extra auth layer is desired. Quick tunnels have random URLs that change
+  on container restart and are intended for testing/MVP; named tunnels need
+  `CLOUDFLARE_TUNNEL_TOKEN`. Tailscale mode is tailnet-private, requires
+  MagicDNS + HTTPS Certificates, and must not be combined with Funnel. Do not
+  publish PocketBase port 8090 or app port 8080 to the internet.
 - Server-side URL downloads invoke `yt-dlp` after DNS preflight, but third-party
   extractors follow redirects and may re-resolve hosts. Keep the app container
   network-isolated from sensitive infrastructure and avoid relying on URL
