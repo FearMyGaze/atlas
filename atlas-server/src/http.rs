@@ -60,7 +60,7 @@ fn parse_peer_ip(headers: &HeaderMap) -> Option<IpAddr> {
 }
 
 /// Only loopback and private-network peers are treated as trusted reverse
-/// proxies (ngrok sidecar, Docker network, localhost). Public peers cannot
+/// proxies (Cloudflare Tunnel sidecar, Docker network, localhost). Public peers cannot
 /// spoof X-Forwarded-For.
 fn is_trusted_proxy_ip(ip: IpAddr) -> bool {
     match ip {

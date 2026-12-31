@@ -13,8 +13,8 @@ Kotlin + Jetpack Compose (Material 3) client for the Atlas zero-knowledge storag
   XChaCha20-Poly1305 chunked AEAD (Atlas v2) applied before any bytes leave the
   device. A random passphrase and salt are generated per file and kept in
   Keystore-encrypted local storage.
-- Decryption for v2 files and legacy AES-256-CTR + HMAC-SHA256 files, streaming
-  to disk without loading whole files into memory.
+- Decryption for v2 files, streaming to disk without loading whole files into
+  memory. Legacy AES-256-CTR + HMAC-SHA256 files are unsupported.
 - In-app playback for videos and sounds (file posts, folder contents, and public
   share links). Playback uses Media3 ExoPlayer with a custom `DataSource` and a
   `TextureView`-backed `PlayerView` (reliable video rendering on devices where
@@ -84,10 +84,10 @@ atlas.serverUrl=https://atlas.teelaylay.party
 ```
 
 The unit tests cross-check the crypto implementation against fixtures generated
-by the Rust server (`v2_encrypted.*`) and the legacy Go implementation
-(`go_encrypted.*`) in `app/src/test/resources/`, including random-access chunk
-reads and cross-chunk range reads through `SeekableAtlasFile`, plus synthetic
-fragmented-MP4 tests for the seek index (`Mp4FragmentIndexTest`).
+by the Rust server (`v2_encrypted.*`) in `app/src/test/resources/`, including
+random-access chunk reads and cross-chunk range reads through
+`SeekableAtlasFile`, verify that the legacy Go fixture is rejected, plus
+synthetic fragmented-MP4 tests for the seek index (`Mp4FragmentIndexTest`).
 
 ## Notes
 

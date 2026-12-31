@@ -95,7 +95,6 @@ class Mp4FragmentIndexTest {
     return SeekableAtlasFile.open(
       fetcher = fetcher,
       passphrase = null,
-      legacyAllowed = false,
       plaintextSizeHint = data.size.toLong(),
     )
   }

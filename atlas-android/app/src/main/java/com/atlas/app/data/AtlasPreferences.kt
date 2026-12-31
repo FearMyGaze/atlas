@@ -1,5 +1,9 @@
 package com.atlas.app.data
 
+import com.atlas.app.tr
+
+import com.atlas.app.R
+
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -66,6 +70,8 @@ class AtlasPreferences(context: Context) {
       localFiles = state.localFiles ?: emptyList(),
       createdShares = state.createdShares ?: emptyList(),
       playbackPositions = state.playbackPositions ?: emptyMap(),
+      notificationKeys = state.notificationKeys ?: emptyMap(),
+      pendingUrlPassphrases = state.pendingUrlPassphrases ?: emptyMap(),
       biometricLockEnabled = state.biometricLockEnabled,
     )
   }
@@ -99,7 +105,7 @@ class AtlasPreferences(context: Context) {
 
   private fun decrypt(blob: String): String {
     val parts = blob.split(":", limit = 2)
-    require(parts.size == 2) { "invalid encrypted storage blob" }
+    require(parts.size == 2) { tr(R.string.atlas_invalid_encrypted_storage_blob_7877a68f) }
     val iv = Base64.decode(parts[0], Base64.NO_WRAP)
     val ciphertext = Base64.decode(parts[1], Base64.NO_WRAP)
     val cipher = Cipher.getInstance(TRANSFORMATION)

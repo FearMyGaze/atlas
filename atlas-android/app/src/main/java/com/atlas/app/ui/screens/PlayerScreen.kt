@@ -1,5 +1,7 @@
 package com.atlas.app.ui.screens
 
+import com.atlas.app.tr
+
 import android.net.Uri
 import android.view.LayoutInflater
 import androidx.compose.foundation.background
@@ -65,6 +67,7 @@ import com.atlas.app.data.PreparedPlayback
 import com.atlas.app.data.formatBytes
 import com.atlas.app.ui.components.AtlasTopBar
 import com.atlas.app.ui.components.ErrorBanner
+import com.atlas.app.ui.components.PasswordField
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.abs
@@ -118,13 +121,13 @@ fun PlayerScreen(
             CircularProgressIndicator()
             Spacer(Modifier.height(12.dp))
             Text(
-              "Preparing encrypted media…",
+              tr(R.string.atlas_preparing_encrypted_media_dd0419f9),
               style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(4.dp))
             Text(
-              "Only the chunks needed for playback are fetched and decrypted.",
+              tr(R.string.atlas_only_the_chunks_needed_for_playback_are_088b1ef0),
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               textAlign = TextAlign.Center,
@@ -141,16 +144,15 @@ fun PlayerScreen(
             ErrorBanner(loadError, onRetry = { vm.preparePlayback(request) })
             Spacer(Modifier.height(12.dp))
             Text(
-              "If this file is encrypted and needs a passphrase, enter it here and try again.",
+              tr(R.string.atlas_if_this_file_is_encrypted_and_needs_a_pa_e579aac6),
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
+            PasswordField(
               value = passphrase,
               onValueChange = { passphrase = it },
-              label = { Text("Passphrase (optional)") },
-              singleLine = true,
+              label = tr(R.string.atlas_passphrase_optional_4f24ee68),
               modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(8.dp))
@@ -159,7 +161,7 @@ fun PlayerScreen(
                 vm.preparePlayback(request.copy(passphrase = passphrase.takeIf { it.isNotBlank() }))
               },
               modifier = Modifier.fillMaxWidth(),
-            ) { Text("Retry with passphrase") }
+            ) { Text(tr(R.string.atlas_retry_with_passphrase_0ee3a24b)) }
           }
         }
         data != null -> key(data.dataSource) {
@@ -261,7 +263,7 @@ private fun PlaybackContent(
         buffering = false
         isPlaying = false
         pendingSeekMs = null
-        playbackError = "Playback failed: ${error.errorCodeName}. This format may not be supported on this device."
+        playbackError = tr(R.string.atlas_playback_failed_0_this_format_may_not_be_6a992107, error.errorCodeName)
         savePosition(force = true)
       }
     }
@@ -396,7 +398,7 @@ private fun PlaybackContent(
             contentAlignment = Alignment.Center,
           ) {
             Text(
-              "AUDIO",
+              tr(R.string.atlas_audio_1ab8ed4b),
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.Bold,
               color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -413,7 +415,7 @@ private fun PlaybackContent(
           )
           Spacer(Modifier.height(4.dp))
           Text(
-            "${request.mimeType} • ${formatBytes(prepared.size)}",
+            tr(R.string.atlas_0_1_5f4a1623, request.mimeType, formatBytes(prepared.size)),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -487,7 +489,7 @@ private fun PlaybackContent(
             onClick = { togglePlayback() },
             enabled = isPrepared && playbackError == null && pendingResumeMs == null,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-          ) { Text(if (isPlaying) "Pause" else "Play") }
+          ) { Text(if (isPlaying) tr(R.string.atlas_pause_781961bc) else tr(R.string.atlas_play_5d12bd53)) }
           TextButton(
             onClick = {
               val base = if (dragging) dragMs else positionMs
@@ -510,7 +512,7 @@ private fun PlaybackContent(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
       ) {
         Text(
-          "Plays directly from the server: each 1 MiB chunk is fetched, decrypted and cached on demand, with the next chunks prefetched for smooth seeking.",
+          tr(R.string.atlas_plays_directly_from_the_server_each_1_mi_19c5ff34),
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -523,23 +525,23 @@ private fun PlaybackContent(
   pendingResumeMs?.let { resumeMs ->
     AlertDialog(
       onDismissRequest = { /* require an explicit choice */ },
-      title = { Text("Resume playback?") },
+      title = { Text(tr(R.string.atlas_resume_playback_19869f4c)) },
       text = {
-        Text("You stopped at ${formatClock(resumeMs)}. Would you like to resume from there or start from the beginning?")
+        Text(tr(R.string.atlas_you_stopped_at_0_would_you_like_to_resum_4dc6522c, formatClock(resumeMs)))
       },
       confirmButton = {
         TextButton(onClick = {
           pendingResumeMs = null
           seekTo(resumeMs)
           player.playWhenReady = true
-        }) { Text("Resume from ${formatClock(resumeMs)}") }
+        }) { Text(tr(R.string.atlas_resume_from_0_10cc04fb, formatClock(resumeMs))) }
       },
       dismissButton = {
         TextButton(onClick = {
           pendingResumeMs = null
           seekTo(0L)
           player.playWhenReady = true
-        }) { Text("Start over") }
+        }) { Text(tr(R.string.atlas_start_over_51dd91dc)) }
       },
     )
   }

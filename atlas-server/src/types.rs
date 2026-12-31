@@ -129,6 +129,23 @@ pub struct DownloadRequest {
     pub error_message: String,
     pub file_id: String,
     pub file_name: String,
+    pub salt: String,
+    pub mime_type: String,
+    pub file_type: String,
+    pub size: i64,
+    pub created_at: PbTime,
+}
+
+/// Notification stores a client-encrypted notification payload. The server
+/// never receives the notification encryption key or plaintext content.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Notification {
+    pub id: String,
+    pub user_id: String,
+    pub ciphertext: String,
+    pub nonce: String,
+    pub key_id: String,
     pub created_at: PbTime,
 }
 
@@ -276,6 +293,8 @@ pub struct UploadSession {
     pub encrypted_name: String,
     pub encrypted_hash: String,
     pub encrypted_meta: String,
+    #[serde(default)]
+    pub folder_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
 }

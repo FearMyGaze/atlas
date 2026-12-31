@@ -50,7 +50,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/files", get(handlers::upload::list_files))
         .route(
             "/files/{id}",
-            get(handlers::download::file_download).delete(handlers::upload::file_delete),
+            get(handlers::download::file_download)
+                .put(handlers::upload::file_move)
+                .delete(handlers::upload::file_delete),
         )
         .route("/files/{id}/restore", post(handlers::upload::file_restore))
         .route("/thumbnails/{id}", get(handlers::download::thumbnail))
@@ -76,6 +78,21 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/downloads/requests",
             get(handlers::download::list_download_requests),
+        )
+        .route(
+            "/downloads/requests/{id}",
+            get(handlers::download::get_download_request)
+                .delete(handlers::download::cancel_download_request),
+        )
+        .route(
+            "/notifications",
+            get(handlers::notifications::list_notifications)
+                .post(handlers::notifications::create_notification)
+                .delete(handlers::notifications::clear_notifications),
+        )
+        .route(
+            "/notifications/{id}",
+            delete(handlers::notifications::delete_notification),
         )
         .route("/shares", post(handlers::shares::create_share))
         .route("/shares/{id}", delete(handlers::shares::revoke_share))

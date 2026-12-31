@@ -59,9 +59,11 @@ services:
       - SOFT_DELETE_DAYS=90
       - HARD_DELETE_DAYS=90
       - DISABLE_RATE_LIMIT=${DISABLE_RATE_LIMIT:-false}
-      - REQUIRE_APPROVED_SESSIONS=${REQUIRE_APPROVED_SESSIONS:-false}
+      - DISABLE_BROWSER_BLOCK=${DISABLE_BROWSER_BLOCK:-false}
+      - DISABLE_ENCRYPTION=${DISABLE_ENCRYPTION:-false}
+      - REQUIRE_APPROVED_SESSIONS=${REQUIRE_APPROVED_SESSIONS:-true}
       - AUTO_APPROVE_SESSIONS=${AUTO_APPROVE_SESSIONS:-false}
-      - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}
+      - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-false}
       - RATE_LIMIT_RPS=${RATE_LIMIT_RPS:-10}
       - RATE_LIMIT_BURST=${RATE_LIMIT_BURST:-20}
       - AUTH_RATE_LIMIT_RPS=${AUTH_RATE_LIMIT_RPS:-2}
@@ -119,3 +121,19 @@ services:
       retries: 15
       start_period: 5s
     restart: unless-stopped
+
+  cloudflared:
+    build:
+      context: ./deploy/cloudflared
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - app
+    # Exit 0 when no token is configured (no restart loop); restart on failures
+    # while a tunnel is running.
+    restart: on-failure

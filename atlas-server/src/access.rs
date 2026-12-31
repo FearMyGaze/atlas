@@ -8,7 +8,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
@@ -265,7 +264,7 @@ pub fn make_event(
     user_agent: &str,
 ) -> AccessEvent {
     AccessEvent {
-        timestamp: Utc::now().to_rfc3339(),
+        timestamp: crate::time::now_greece_string(),
         ip: if ip.is_empty() {
             "unknown".to_string()
         } else {
@@ -285,6 +284,7 @@ pub fn default_recent_limit() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Utc;
 
     #[tokio::test]
     async fn aggregates_events_and_redacts_share_tokens() {

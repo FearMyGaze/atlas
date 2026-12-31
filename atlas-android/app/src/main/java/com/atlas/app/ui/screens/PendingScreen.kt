@@ -1,5 +1,9 @@
 package com.atlas.app.ui.screens
 
+import com.atlas.app.R
+
+import com.atlas.app.tr
+
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -58,13 +62,13 @@ fun PendingScreen(vm: AtlasViewModel, auth: StoredAuth) {
       CircularProgressIndicator()
       Spacer(Modifier.height(24.dp))
       Text(
-        "Session approval pending",
+        tr(R.string.atlas_session_approval_pending_a6e5a7b8),
         style = MaterialTheme.typography.headlineSmall,
         fontWeight = FontWeight.SemiBold,
       )
       Spacer(Modifier.height(12.dp))
       Text(
-        "This server requires an administrator to approve new devices. Keep this screen open; approval is checked automatically.",
+        tr(R.string.atlas_this_server_requires_an_administrator_to_c4d0c524),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
@@ -74,16 +78,16 @@ fun PendingScreen(vm: AtlasViewModel, auth: StoredAuth) {
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
       ) {
         Column(Modifier.padding(14.dp)) {
-          Text("Account", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-          Text(auth.user.email ?: "unknown", style = MaterialTheme.typography.bodyLarge)
+          Text(tr(R.string.atlas_account_85dfa32c), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          Text(auth.user.email ?: tr(R.string.atlas_unknown_50d8b4a9), style = MaterialTheme.typography.bodyLarge)
           Spacer(Modifier.height(10.dp))
-          Text("Session ID", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          Text(tr(R.string.atlas_session_id_25e4fe87), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
           Row(verticalAlignment = Alignment.CenterVertically) {
             Text(auth.sessionId, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
             TextButton(onClick = {
               clipboard.setText(AnnotatedString(auth.sessionId))
-              vm.toast("Session ID copied")
-            }) { Text("Copy") }
+              vm.toast(tr(R.string.atlas_session_id_copied_f022db9c))
+            }) { Text(tr(R.string.atlas_copy_af74f7c5)) }
           }
         }
       }
@@ -95,12 +99,12 @@ fun PendingScreen(vm: AtlasViewModel, auth: StoredAuth) {
       Button(
         onClick = { vm.checkApproval() },
         modifier = Modifier.fillMaxWidth(),
-      ) { Text("Check approval now") }
+      ) { Text(tr(R.string.atlas_check_approval_now_51470378)) }
       Spacer(Modifier.height(8.dp))
       OutlinedButton(
         onClick = { vm.logout() },
         modifier = Modifier.fillMaxWidth(),
-      ) { Text("Sign out") }
+      ) { Text(tr(R.string.atlas_sign_out_dc1649a1)) }
     }
   }
 }

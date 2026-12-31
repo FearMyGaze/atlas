@@ -1,5 +1,9 @@
 package com.atlas.app.data
 
+import com.atlas.app.tr
+
+import com.atlas.app.R
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -8,7 +12,9 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.util.LruCache
 import com.atlas.app.crypto.AtlasFileCrypto
 import com.atlas.app.crypto.ByteRangeData
 import com.atlas.app.crypto.ByteRangeFetcher
@@ -16,6 +22,11 @@ import com.atlas.app.crypto.CorruptEncryptedFileException
 import com.atlas.app.crypto.PassphraseRequiredException
 import com.atlas.app.crypto.SeekableAtlasFile
 import com.atlas.app.crypto.VaultCrypto
+import com.atlas.app.crypto.XChaCha20Poly1305
+import com.google.gson.Gson
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +58,24 @@ sealed interface PublicShareProbe {
  * All methods that touch the network or the filesystem are marked as
  * suspending and are expected to be called from an IO dispatcher.
  */
+data class UploadTreeDirectory(
+  val key: String,
+  val parentKey: String?,
+  val name: String,
+)
+
+data class UploadTreeFile(
+  val parentKey: String,
+  val name: String,
+  val uri: Uri,
+)
+
+data class UploadTree(
+  val rootName: String,
+  val directories: List<UploadTreeDirectory>,
+  val files: List<UploadTreeFile>,
+)
+
 class AtlasRepository(private val context: Context) {
   private val prefs = AtlasPreferences(context)
   private val stateLock = Any()
@@ -56,8 +85,14 @@ class AtlasRepository(private val context: Context) {
   val vaultUnlocked: StateFlow<Boolean> = _vaultUnlocked.asStateFlow()
   @Volatile
   private var unlockedVaultKey: ByteArray? = null
-  private val thumbnailCache = ConcurrentHashMap<String, ByteArray>()
+  private val thumbnailCache = LruCache<String, ByteArray>(128)
+  private val thumbnailBitmapCache = object : LruCache<String, Bitmap>(
+    ((Runtime.getRuntime().maxMemory() / 8L / 1024L).toInt()).coerceAtLeast(16 * 1024),
+  ) {
+    override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+  }
   private val thumbnailMisses = ConcurrentHashMap.newKeySet<String>()
+  private val localThumbnailPresence = ConcurrentHashMap<String, Boolean>()
 
   private val api = AtlasApi(
     baseUrlProvider = { _state.value.serverUrl },
@@ -123,24 +158,24 @@ class AtlasRepository(private val context: Context) {
   private fun validateCredentials(email: String, password: String, registering: Boolean) {
     val trimmed = email.trim()
     if (trimmed.isEmpty() || trimmed.length > 254 || !trimmed.contains('@')) {
-      throw IllegalArgumentException("Enter a valid email address")
+      throw IllegalArgumentException(tr(R.string.atlas_enter_a_valid_email_address_1577ead3))
     }
     if (registering) {
       val length = password.toByteArray(Charsets.UTF_8).size
       if (length < PasswordPolicy.MIN_LENGTH || length > PasswordPolicy.MAX_LENGTH) {
-        throw IllegalArgumentException("Password must be $PasswordPolicy.MIN_LENGTH-$PasswordPolicy.MAX_LENGTH characters")
+        throw IllegalArgumentException(tr(R.string.atlas_password_must_be_0_1_characters_4e4d52c4, PasswordPolicy.MIN_LENGTH, PasswordPolicy.MAX_LENGTH))
       }
     }
     if (!registering && password.isEmpty()) {
-      throw IllegalArgumentException("Enter your password")
+      throw IllegalArgumentException(tr(R.string.atlas_enter_your_password_1378167d))
     }
   }
 
   private fun storeAuthResponse(response: AuthResponse, fallbackEmail: String): StoredAuth {
     val token = response.token?.takeIf { it.isNotBlank() }
-      ?: throw AtlasApiException(500, "INVALID_RESPONSE", "Server did not return a token")
+      ?: throw AtlasApiException(500, "INVALID_RESPONSE", tr(R.string.atlas_server_did_not_return_a_token_9099eaa8))
     val sessionId = response.session_id?.takeIf { it.isNotBlank() }
-      ?: throw AtlasApiException(500, "INVALID_RESPONSE", "Server did not return a session id")
+      ?: throw AtlasApiException(500, "INVALID_RESPONSE", tr(R.string.atlas_server_did_not_return_a_session_id_2b53e3c7))
     val user = (response.user ?: UserDto()).let {
       if (it.email.isNullOrBlank()) it.copy(email = fallbackEmail) else it
     }
@@ -184,7 +219,7 @@ class AtlasRepository(private val context: Context) {
     return try {
       val response = api.changePassword(currentPassword, newPassword)
       val newToken = response.token?.takeIf { it.isNotBlank() }
-        ?: throw AtlasApiException(500, "INVALID_RESPONSE", "Server did not return a new token")
+        ?: throw AtlasApiException(500, "INVALID_RESPONSE", tr(R.string.atlas_server_did_not_return_a_new_token_adffff18))
       update { s ->
         val auth = s.auth ?: return@update s
         s.copy(
@@ -267,6 +302,8 @@ class AtlasRepository(private val context: Context) {
         createdShares = s.createdShares.filterNot {
           ownerId == null || it.ownerId.isNullOrBlank() || it.ownerId == ownerId
         },
+        notificationKeys = if (ownerId == null) emptyMap() else s.notificationKeys - ownerId,
+        pendingUrlPassphrases = emptyMap(),
       )
     }
   }
@@ -282,7 +319,7 @@ class AtlasRepository(private val context: Context) {
   }
 
   private fun setUnlockedVaultKey(key: ByteArray) {
-    require(key.size == VaultCrypto.KEY_LEN) { "invalid vault key" }
+    require(key.size == VaultCrypto.KEY_LEN) { tr(R.string.atlas_invalid_vault_key_8924152d) }
     VaultCrypto.wipe(unlockedVaultKey)
     unlockedVaultKey = key.copyOf()
     _vaultUnlocked.value = true
@@ -290,12 +327,12 @@ class AtlasRepository(private val context: Context) {
 
   private fun validateVaultPassphrase(passphrase: String) {
     if (passphrase.length < 12 || passphrase.length > 128) {
-      throw IllegalArgumentException("Vault passphrase must be 12-128 characters")
+      throw IllegalArgumentException(tr(R.string.atlas_vault_passphrase_must_be_12_128_characte_b95abf9a))
     }
   }
 
   private fun requireOwnerId(): String =
-    currentOwnerId() ?: throw AtlasApiException(401, "UNAUTHORIZED", "Not signed in")
+    currentOwnerId() ?: throw AtlasApiException(401, "UNAUTHORIZED", tr(R.string.atlas_not_signed_in_848d80ca))
 
   private fun isAuthError(e: AtlasApiException): Boolean =
     e.errorCode == "SESSION_NOT_APPROVED" ||
@@ -381,27 +418,27 @@ class AtlasRepository(private val context: Context) {
     recoveryKeyHex: String?,
   ): ByteArray {
     val wrappedKey = vault.wrapped_vault_key?.takeIf { it.isNotBlank() }
-      ?: throw IllegalArgumentException("Vault metadata is corrupted")
+      ?: throw IllegalArgumentException(tr(R.string.atlas_vault_metadata_is_corrupted_41ab390a))
     val wrapNonce = vault.wrap_nonce?.takeIf { it.isNotBlank() }
-      ?: throw IllegalArgumentException("Vault metadata is corrupted")
+      ?: throw IllegalArgumentException(tr(R.string.atlas_vault_metadata_is_corrupted_41ab390a))
     if (!recoveryKeyHex.isNullOrBlank()) {
       val recoveryWrapped = vault.recovery_wrapped_key?.takeIf { it.isNotBlank() }
-        ?: throw IllegalArgumentException("This vault has no recovery key configured")
+        ?: throw IllegalArgumentException(tr(R.string.atlas_this_vault_has_no_recovery_key_configure_a68c4fd3))
       val recoveryNonce = vault.recovery_nonce?.takeIf { it.isNotBlank() }
-        ?: throw IllegalArgumentException("This vault has no recovery key configured")
+        ?: throw IllegalArgumentException(tr(R.string.atlas_this_vault_has_no_recovery_key_configure_a68c4fd3))
       val recoveryKey = try {
         AtlasFileCrypto.fromHex(VaultCrypto.normalizeRecoveryKeyHex(recoveryKeyHex))
       } catch (_: IllegalArgumentException) {
-        throw IllegalArgumentException("Invalid recovery key")
+        throw IllegalArgumentException(tr(R.string.atlas_invalid_recovery_key_bdf09abd))
       }
       try {
         if (recoveryKey.size != VaultCrypto.RECOVERY_KEY_LEN) {
-          throw IllegalArgumentException("Invalid recovery key")
+          throw IllegalArgumentException(tr(R.string.atlas_invalid_recovery_key_bdf09abd))
         }
         return try {
           VaultCrypto.unwrapKey(recoveryKey, recoveryWrapped, recoveryNonce, VaultCrypto.recoveryAad(userId))
         } catch (_: CorruptEncryptedFileException) {
-          throw IllegalArgumentException("Invalid recovery key")
+          throw IllegalArgumentException(tr(R.string.atlas_invalid_recovery_key_bdf09abd))
         }
       } finally {
         VaultCrypto.wipe(recoveryKey)
@@ -409,11 +446,11 @@ class AtlasRepository(private val context: Context) {
     }
 
     val pass = passphrase?.takeIf { it.isNotEmpty() }
-      ?: throw IllegalArgumentException("Enter your vault passphrase")
+      ?: throw IllegalArgumentException(tr(R.string.atlas_enter_your_vault_passphrase_6b0e23c6))
     val salt = try {
       AtlasFileCrypto.fromHex(vault.kdf_salt.orEmpty())
     } catch (_: IllegalArgumentException) {
-      throw IllegalArgumentException("Vault metadata is corrupted")
+      throw IllegalArgumentException(tr(R.string.atlas_vault_metadata_is_corrupted_41ab390a))
     }
     val wrappingKey = try {
       VaultCrypto.deriveWrappingKey(
@@ -424,13 +461,13 @@ class AtlasRepository(private val context: Context) {
         parallelism = vault.kdf_parallelism ?: VaultCrypto.DEFAULT_PARALLELISM,
       )
     } catch (_: IllegalArgumentException) {
-      throw IllegalArgumentException("Vault metadata is corrupted")
+      throw IllegalArgumentException(tr(R.string.atlas_vault_metadata_is_corrupted_41ab390a))
     }
     try {
       return try {
         VaultCrypto.unwrapKey(wrappingKey, wrappedKey, wrapNonce, VaultCrypto.vaultAad(userId))
       } catch (_: CorruptEncryptedFileException) {
-        throw IllegalArgumentException("Incorrect vault passphrase")
+        throw IllegalArgumentException(tr(R.string.atlas_incorrect_vault_passphrase_d5443555))
       }
     } finally {
       VaultCrypto.wipe(wrappingKey)
@@ -453,12 +490,12 @@ class AtlasRepository(private val context: Context) {
       }
       update { it.copy(vault = fetched) }
       fetched
-    } ?: throw IllegalArgumentException("Set up a key vault first")
+    } ?: throw IllegalArgumentException(tr(R.string.atlas_set_up_a_key_vault_first_549b1055))
 
     val vaultKey = unwrapVaultKey(vault, userId, passphrase, recoveryKeyHex)
     try {
       if (vaultKey.size != VaultCrypto.KEY_LEN) {
-        throw IllegalArgumentException("Vault metadata is corrupted")
+        throw IllegalArgumentException(tr(R.string.atlas_vault_metadata_is_corrupted_41ab390a))
       }
       setUnlockedVaultKey(vaultKey)
     } finally {
@@ -477,7 +514,7 @@ class AtlasRepository(private val context: Context) {
     validateVaultPassphrase(newPassphrase)
     val userId = requireOwnerId()
     val vault = _state.value.vault
-      ?: throw IllegalArgumentException("Set up a key vault first")
+      ?: throw IllegalArgumentException(tr(R.string.atlas_set_up_a_key_vault_first_549b1055))
     val vaultKey = unwrapVaultKey(vault, userId, currentPassphrase, null)
     val salt = VaultCrypto.randomSalt()
     val wrappingKey = VaultCrypto.deriveWrappingKey(newPassphrase, salt)
@@ -755,8 +792,8 @@ class AtlasRepository(private val context: Context) {
 
   suspend fun createFolder(name: String, parentId: String?): FolderDto {
     val trimmed = name.trim()
-    if (trimmed.isEmpty()) throw IllegalArgumentException("Folder name is required")
-    if (trimmed.length > 255) throw IllegalArgumentException("Folder name is too long")
+    if (trimmed.isEmpty()) throw IllegalArgumentException(tr(R.string.atlas_folder_name_is_required_cf557fa2))
+    if (trimmed.length > 255) throw IllegalArgumentException(tr(R.string.atlas_folder_name_is_too_long_6385022c))
     return try {
       api.createFolder(trimmed, parentId)
     } catch (e: AtlasApiException) {
@@ -767,7 +804,7 @@ class AtlasRepository(private val context: Context) {
 
   suspend fun updateFolder(folderId: String, name: String, parentId: String?) {
     val trimmed = name.trim()
-    if (trimmed.length > 255) throw IllegalArgumentException("Folder name is too long")
+    if (trimmed.length > 255) throw IllegalArgumentException(tr(R.string.atlas_folder_name_is_too_long_6385022c))
     try {
       api.updateFolder(folderId, trimmed, parentId)
     } catch (e: AtlasApiException) {
@@ -786,7 +823,7 @@ class AtlasRepository(private val context: Context) {
   }
 
   suspend fun shareFolder(folderId: String, userId: String, permission: String): PermissionDto {
-    if (userId.isBlank()) throw IllegalArgumentException("User ID is required")
+    if (userId.isBlank()) throw IllegalArgumentException(tr(R.string.atlas_user_id_is_required_3d379b64))
     try {
       return api.shareFolder(folderId, userId.trim(), permission)
     } catch (e: AtlasApiException) {
@@ -796,7 +833,7 @@ class AtlasRepository(private val context: Context) {
   }
 
   suspend fun revokeFolderShare(folderId: String, userId: String) {
-    if (userId.isBlank()) throw IllegalArgumentException("User ID is required")
+    if (userId.isBlank()) throw IllegalArgumentException(tr(R.string.atlas_user_id_is_required_3d379b64))
     try {
       api.revokeFolderShare(folderId, userId.trim())
     } catch (e: AtlasApiException) {
@@ -849,7 +886,7 @@ class AtlasRepository(private val context: Context) {
 
   suspend fun probePublicShare(token: String): PublicShareProbe {
     val clean = token.trim()
-    if (clean.isEmpty()) throw IllegalArgumentException("Share token is required")
+    if (clean.isEmpty()) throw IllegalArgumentException(tr(R.string.atlas_share_token_is_required_ceda9ac9))
     val result = try {
       api.accessShare(clean)
     } catch (e: AtlasApiException) {
@@ -888,11 +925,11 @@ class AtlasRepository(private val context: Context) {
       throw e
     }
     when (result) {
-      is ShareAccessResult.Json -> throw IllegalArgumentException("This share link does not point to a downloadable file")
+      is ShareAccessResult.Json -> throw IllegalArgumentException(tr(R.string.atlas_this_share_link_does_not_point_to_a_down_a6164891))
       is ShareAccessResult.FileStream -> {
         result.response.use { resp ->
           val out = context.contentResolver.openOutputStream(destinationUri, "wt")
-            ?: throw IOException("Cannot open destination file")
+            ?: throw IOException(tr(R.string.atlas_cannot_open_destination_file_822d6584))
           try {
             out.buffered().use { dest ->
               val pass = passphrase?.takeIf { it.isNotEmpty() }
@@ -901,10 +938,9 @@ class AtlasRepository(private val context: Context) {
                 dest = dest,
                 passphrase = pass,
                 expectedSaltHex = null,
-                legacyAllowed = !pass.isNullOrBlank(),
                 onProgress = onProgress,
               )
-              if (bytes < 0) throw IOException("Download failed")
+              if (bytes < 0) throw IOException(tr(R.string.atlas_download_failed_01125e1b))
             }
           } catch (e: Throwable) {
             try {
@@ -919,6 +955,75 @@ class AtlasRepository(private val context: Context) {
   }
 
   // --- Uploads ---
+
+  fun sanitizeUploadFolderName(name: String): String {
+    val cleaned = name.map { ch -> if (ch.code < 0x20 || ch.code == 0x7f || ch in "/\\") '_' else ch }.joinToString("").trim()
+    val base = cleaned.ifEmpty { tr(R.string.atlas_folder_30baa249) }
+    val out = StringBuilder()
+    var bytes = 0
+    for (ch in base) {
+      val b = ch.toString().toByteArray(Charsets.UTF_8).size
+      if (bytes + b > 240) break
+      out.append(ch)
+      bytes += b
+    }
+    return out.toString().trim().ifEmpty { tr(R.string.atlas_folder_30baa249) }
+  }
+
+  /**
+   * Walks a SAF document tree returned by `OpenDocumentTree` and returns the
+   * folder hierarchy (parents before children) plus every file with its
+   * containing folder key. Used by "Upload folder" to preserve nested structure.
+   */
+  fun readUploadTree(treeUri: Uri): UploadTree {
+    val resolver = context.contentResolver
+    val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }
+      .getOrElse { DocumentsContract.getDocumentId(treeUri) }
+    val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+    val rootName = queryDisplayName(rootDocUri)?.takeIf { it.isNotBlank() } ?: tr(R.string.atlas_folder_30baa249)
+    val directories = mutableListOf(UploadTreeDirectory(rootDocId, null, rootName))
+    val files = mutableListOf<UploadTreeFile>()
+
+    data class Child(val docId: String, val name: String, val mime: String)
+
+    fun listChildren(parentDocId: String): List<Child> {
+      val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+      val projection = arrayOf(
+        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        DocumentsContract.Document.COLUMN_MIME_TYPE,
+      )
+      val result = mutableListOf<Child>()
+      resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+        val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+        val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+        val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+        while (cursor.moveToNext()) {
+          val docId = if (idIdx >= 0) cursor.getString(idIdx) else null
+          if (docId.isNullOrBlank()) continue
+          val name = (if (nameIdx >= 0) cursor.getString(nameIdx) else null)
+            ?.takeIf { it.isNotBlank() } ?: "item"
+          val mime = (if (mimeIdx >= 0) cursor.getString(mimeIdx) else null).orEmpty()
+          result += Child(docId, name, mime)
+        }
+      }
+      return result.sortedBy { it.name.lowercase() }
+    }
+
+    fun walk(parentDocId: String, parentKey: String) {
+      for (child in listChildren(parentDocId)) {
+        if (child.mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+          directories += UploadTreeDirectory(child.docId, parentKey, child.name)
+          walk(child.docId, child.docId)
+        } else {
+          val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, child.docId)
+          files += UploadTreeFile(parentKey, child.name, childUri)
+        }
+      }
+    }
+    walk(rootDocId, rootDocId)
+    return UploadTree(rootName = rootName, directories = directories, files = files)
+  }
 
   fun queryDisplayName(uri: Uri): String? {
     return try {
@@ -985,6 +1090,7 @@ class AtlasRepository(private val context: Context) {
    */
   suspend fun uploadUri(
     uri: Uri,
+    folderId: String? = null,
     onProgress: (uploaded: Long, total: Long, phase: String) -> Unit,
   ): StoredFile {
     val resolver = context.contentResolver
@@ -994,12 +1100,12 @@ class AtlasRepository(private val context: Context) {
     val mime = AtlasApi.normalizeMime(rawMime, fileName)
     val fileType = AtlasApi.expectedFileType(mime)
 
-    onProgress(0, 0, "Reading file")
+    onProgress(0, 0, tr(R.string.atlas_reading_file_75fb2b10))
     val tempPlain = File(context.cacheDir, "atlas_plain_${UUID.randomUUID()}")
     val tempEncrypted = File(context.cacheDir, "atlas_enc_${UUID.randomUUID()}")
     try {
       var plainSize = 0L
-      val input = resolver.openInputStream(uri) ?: throw IOException("Cannot open selected file")
+      val input = resolver.openInputStream(uri) ?: throw IOException(tr(R.string.atlas_cannot_open_selected_file_98b82ba7))
       input.use { src ->
         tempPlain.outputStream().buffered().use { dst ->
           val buf = ByteArray(64 * 1024)
@@ -1013,11 +1119,11 @@ class AtlasRepository(private val context: Context) {
           }
         }
       }
-      if (plainSize <= 0L) throw IllegalArgumentException("The selected file is empty")
+      if (plainSize <= 0L) throw IllegalArgumentException(tr(R.string.atlas_the_selected_file_is_empty_0d89dc0f))
       // Prefer the measured size; querySize is only a fallback hint.
       querySize(uri)?.let { if (it > 0 && it != plainSize) { /* provider mismatch: keep measured size */ } }
 
-      onProgress(0, plainSize, "Encrypting")
+      onProgress(0, plainSize, tr(R.string.atlas_encrypting_3ecd5a51))
       val passphrase = generatePassphrase()
       val salt = AtlasFileCrypto.randomSalt()
       val saltHex = AtlasFileCrypto.toHex(salt)
@@ -1037,13 +1143,14 @@ class AtlasRepository(private val context: Context) {
           mimeType = mime,
           fileName = fileName,
           encryptedName = fileName,
+          folderId = folderId,
         )
       } catch (e: AtlasApiException) {
         handlePendingError(e)
         throw e
       }
       val uploadId = init.upload_id?.takeIf { it.isNotBlank() }
-        ?: throw AtlasApiException(500, "INVALID_RESPONSE", "Server did not return an upload id")
+        ?: throw AtlasApiException(500, "INVALID_RESPONSE", tr(R.string.atlas_server_did_not_return_an_upload_id_87214ba8))
       val serverChunkSize = init.chunk_size?.takeIf { it > 0 } ?: AtlasApi.CHUNK_SIZE
 
       var uploaded = 0L
@@ -1054,7 +1161,7 @@ class AtlasRepository(private val context: Context) {
           val n = readUpTo(src, buf)
           if (n <= 0) break
           val data = if (n == buf.size) buf else buf.copyOf(n)
-          onProgress(uploaded, encryptedSizeForChunks, "Uploading chunk ${index + 1}/$chunkCount")
+          onProgress(uploaded, encryptedSizeForChunks, tr(R.string.atlas_uploading_chunk_0_1_48784806, index + 1, chunkCount))
           try {
             api.uploadChunk(uploadId, index, data)
           } catch (e: AtlasApiException) {
@@ -1063,14 +1170,14 @@ class AtlasRepository(private val context: Context) {
           }
           uploaded += n
           index++
-          onProgress(uploaded, encryptedSizeForChunks, "Uploaded chunk $index/$chunkCount")
+          onProgress(uploaded, encryptedSizeForChunks, tr(R.string.atlas_uploaded_chunk_0_1_b368bea9, index, chunkCount))
         }
       }
       if (index.toLong() != chunkCount) {
-        throw AtlasApiException(400, "INCOMPLETE_UPLOAD", "Upload chunk count mismatch")
+        throw AtlasApiException(400, "INCOMPLETE_UPLOAD", tr(R.string.atlas_upload_chunk_count_mismatch_ee4c510b))
       }
 
-      onProgress(encryptedSize, encryptedSize, "Finalizing")
+      onProgress(encryptedSize, encryptedSize, tr(R.string.atlas_finalizing_d428375c))
       val complete = try {
         api.completeUpload(
           uploadId = uploadId,
@@ -1085,7 +1192,7 @@ class AtlasRepository(private val context: Context) {
         throw e
       }
       val fileId = complete.file_id?.takeIf { it.isNotBlank() }
-        ?: throw AtlasApiException(500, "INVALID_RESPONSE", "Server did not return a file id")
+        ?: throw AtlasApiException(500, "INVALID_RESPONSE", tr(R.string.atlas_server_did_not_return_a_file_id_751db0ef))
 
       val localThumbnail = generateLocalThumbnail(fileId, tempPlain, fileType, mime)
       if (localThumbnail) thumbnailMisses.remove(fileId)
@@ -1104,6 +1211,7 @@ class AtlasRepository(private val context: Context) {
         passphrase = passphrase,
         encrypted = true,
         ownerId = currentOwnerId(),
+        folderId = folderId?.takeIf { it.isNotBlank() },
         hasThumbnail = localThumbnail,
       )
       update { s ->
@@ -1130,36 +1238,213 @@ class AtlasRepository(private val context: Context) {
     }
   }
 
-  /** Retries completeUpload if needed (not used by normal flow). */
-  suspend fun downloadFromUrl(
-    url: String,
-    passphrase: String,
-    format: String,
-  ): StoredFile {
-    val trimmedUrl = url.trim()
-    if (trimmedUrl.isEmpty()) throw IllegalArgumentException("URL is required")
-    if (passphrase.isNotEmpty() && (passphrase.length < 12 || passphrase.length > 128)) {
-      throw IllegalArgumentException("Passphrase must be 12-128 characters")
+  private fun randomHex(bytes: Int): String {
+    val buf = ByteArray(bytes)
+    SecureRandom().nextBytes(buf)
+    return AtlasFileCrypto.toHex(buf)
+  }
+
+  private fun notificationKeyFor(ownerId: String): Pair<ByteArray, String> {
+    val existing = _state.value.notificationKeys[ownerId]?.split(":", limit = 2)
+    if (existing != null && existing.size == 2) {
+      val keyId = existing[0]
+      val key = runCatching { AtlasFileCrypto.fromHex(existing[1]) }.getOrNull()
+      if (keyId.isNotBlank() && key != null && key.size == XChaCha20Poly1305.KEY_LEN) {
+        return key to keyId
+      }
     }
-    val formatTrimmed = format.trim().ifEmpty { "bv*+ba/b" }
-    val response = try {
-      api.downloadFromUrl(trimmedUrl, passphrase, formatTrimmed)
+    val key = ByteArray(XChaCha20Poly1305.KEY_LEN).also { SecureRandom().nextBytes(it) }
+    val keyId = randomHex(8)
+    val stored = "$keyId:${AtlasFileCrypto.toHex(key)}"
+    update { s ->
+      s.copy(notificationKeys = s.notificationKeys + (ownerId to stored))
+    }
+    return key to keyId
+  }
+
+  private fun notificationAad(ownerId: String, keyId: String): ByteArray =
+    "atlas:notification:v1:".toByteArray(Charsets.UTF_8) +
+      ownerId.toByteArray(Charsets.UTF_8) +
+      byteArrayOf(0) +
+      keyId.toByteArray(Charsets.UTF_8)
+
+  /** Encrypts a notification payload locally and stores only ciphertext on the server. */
+  suspend fun recordEncryptedNotification(
+    title: String,
+    body: String,
+    status: String,
+    url: String = "",
+    fileName: String = "",
+    fileId: String = "",
+    requestId: String = "",
+  ) {
+    val ownerId = currentOwnerId() ?: return
+    try {
+      val (key, keyId) = notificationKeyFor(ownerId)
+      val createdAt = nowIso()
+      val payload = NotificationPayload(
+        title = title,
+        body = body,
+        status = status,
+        url = url,
+        fileName = fileName,
+        fileId = fileId,
+        requestId = requestId,
+        createdAt = createdAt,
+      )
+      val plain = Gson().toJson(payload).toByteArray(Charsets.UTF_8)
+      val nonce = ByteArray(XChaCha20Poly1305.NONCE_LEN).also { SecureRandom().nextBytes(it) }
+      val sealed = XChaCha20Poly1305.seal(key, nonce, plain, notificationAad(ownerId, keyId))
+      api.createEncryptedNotification(
+        ciphertext = AtlasFileCrypto.toHex(sealed),
+        nonce = AtlasFileCrypto.toHex(nonce),
+        keyId = keyId,
+      )
+    } catch (e: AtlasApiException) {
+      handlePendingError(e)
+    } catch (_: Throwable) {
+      // Notification storage must never break the underlying transfer.
+    }
+  }
+
+  suspend fun listNotifications(): List<AppNotification> {
+    val ownerId = currentOwnerId() ?: return emptyList()
+    val stored = _state.value.notificationKeys[ownerId]?.split(":", limit = 2) ?: return emptyList()
+    if (stored.size != 2) return emptyList()
+    val keyId = stored[0]
+    val key = runCatching { AtlasFileCrypto.fromHex(stored[1]) }.getOrNull() ?: return emptyList()
+    if (key.size != XChaCha20Poly1305.KEY_LEN) return emptyList()
+    val records = try {
+      api.listEncryptedNotifications()
     } catch (e: AtlasApiException) {
       handlePendingError(e)
       throw e
     }
-    val fileId = response.file_id?.takeIf { it.isNotBlank() }
-      ?: throw AtlasApiException(500, "INVALID_RESPONSE", "Server did not return a file id")
-    val returnedPassphrase = response.passphrase?.takeIf { it.isNotBlank() } ?: passphrase
-    val saltHex = response.salt.orEmpty()
-    val mime = AtlasApi.normalizeMime(response.mime_type, response.file_name ?: "download")
-    val fileType = response.file_type ?: AtlasApi.expectedFileType(mime)
-    val plainSize = response.size ?: 0L
+    val gson = Gson()
+    return records.mapNotNull { record ->
+      if (record.key_id != keyId) return@mapNotNull null
+      val ciphertext = runCatching { AtlasFileCrypto.fromHex(record.ciphertext.orEmpty()) }.getOrNull()
+        ?: return@mapNotNull null
+      val nonce = runCatching { AtlasFileCrypto.fromHex(record.nonce.orEmpty()) }.getOrNull()
+        ?: return@mapNotNull null
+      if (nonce.size != XChaCha20Poly1305.NONCE_LEN) return@mapNotNull null
+      val payload = try {
+        val plain = XChaCha20Poly1305.open(key, nonce, ciphertext, notificationAad(ownerId, keyId))
+        gson.fromJson(String(plain, Charsets.UTF_8), NotificationPayload::class.java)
+      } catch (_: Throwable) {
+        null
+      } ?: return@mapNotNull null
+      AppNotification(
+        id = record.id.orEmpty(),
+        title = payload.title,
+        body = payload.body,
+        status = payload.status,
+        url = payload.url,
+        fileName = payload.fileName,
+        fileId = payload.fileId,
+        requestId = payload.requestId,
+        createdAt = payload.createdAt.takeIf { it.isNotBlank() } ?: record.created_at.orEmpty(),
+      )
+    }
+  }
+
+  suspend fun deleteNotification(notificationId: String) {
+    api.deleteEncryptedNotification(notificationId)
+  }
+
+  suspend fun clearNotifications() {
+    api.clearEncryptedNotifications()
+  }
+
+  suspend fun downloadFromUrl(
+    url: String,
+    passphrase: String,
+    format: String,
+    folderId: String? = null,
+    onRequestId: (String) -> Unit = {},
+  ): StoredFile {
+    val trimmedUrl = url.trim()
+    if (trimmedUrl.isEmpty()) throw IllegalArgumentException(tr(R.string.atlas_url_is_required_7af46914))
+    if (passphrase.isNotEmpty() && (passphrase.length < 12 || passphrase.length > 128)) {
+      throw IllegalArgumentException(tr(R.string.atlas_passphrase_must_be_12_128_characters_85cd4abb))
+    }
+    val formatTrimmed = format.trim().ifEmpty { "bv*+ba/b" }
+    val chosenPassphrase = passphrase.ifBlank { randomHex(32) }
+    val response = try {
+      api.downloadFromUrl(trimmedUrl, chosenPassphrase, formatTrimmed, folderId)
+    } catch (e: AtlasApiException) {
+      handlePendingError(e)
+      throw e
+    }
+    var requestId: String? = null
+    var finalRequest: DownloadRequestDto? = null
+    if (response.file_id.isNullOrBlank()) {
+      requestId = response.request_id?.takeIf { it.isNotBlank() }
+        ?: response.id?.takeIf { it.isNotBlank() }
+        ?: throw AtlasApiException(500, "INVALID_RESPONSE", tr(R.string.atlas_server_did_not_return_a_request_id_d145cf4e))
+      update { s ->
+        s.copy(pendingUrlPassphrases = s.pendingUrlPassphrases + (requestId to chosenPassphrase))
+      }
+      onRequestId(requestId)
+      var networkRetries = 0
+      while (true) {
+        currentCoroutineContext().ensureActive()
+        val current = try {
+          api.getDownloadRequest(requestId)
+        } catch (e: AtlasApiException) {
+          if (e.errorCode == "NETWORK_ERROR" && networkRetries < 8) {
+            networkRetries++
+            delay(1500)
+            continue
+          }
+          update { s -> s.copy(pendingUrlPassphrases = s.pendingUrlPassphrases - requestId) }
+          throw e
+        }
+        networkRetries = 0
+        when (current.status?.lowercase().orEmpty()) {
+          "success" -> {
+            finalRequest = current
+            break
+          }
+          "failed" -> {
+            update { s -> s.copy(pendingUrlPassphrases = s.pendingUrlPassphrases - requestId) }
+            throw AtlasApiException(
+              status = 400,
+              errorCode = current.error_code?.takeIf { it.isNotBlank() } ?: "DOWNLOAD_FAILED",
+              message = current.error_message?.takeIf { it.isNotBlank() }
+                ?: tr(R.string.atlas_the_server_could_not_download_that_url_f1e04cd6),
+            )
+          }
+          "cancelled", "canceled" -> {
+            update { s -> s.copy(pendingUrlPassphrases = s.pendingUrlPassphrases - requestId) }
+            throw AtlasApiException(409, "DOWNLOAD_CANCELLED", tr(R.string.atlas_download_cancelled_c4aaa62e))
+          }
+          "pending", "processing" -> delay(1200)
+          else -> delay(1200)
+        }
+      }
+    }
+    val fileId = finalRequest?.file_id?.takeIf { it.isNotBlank() }
+      ?: response.file_id?.takeIf { it.isNotBlank() }
+      ?: throw AtlasApiException(500, "INVALID_RESPONSE", tr(R.string.atlas_server_did_not_return_a_file_id_751db0ef))
+    val saltHex = finalRequest?.salt?.takeIf { it.isNotBlank() } ?: response.salt.orEmpty()
+    val returnedPassphrase = chosenPassphrase
+    val mime = AtlasApi.normalizeMime(
+      finalRequest?.mime_type ?: response.mime_type,
+      finalRequest?.file_name ?: response.file_name ?: "download",
+    )
+    val fileType = finalRequest?.file_type?.takeIf { it.isNotBlank() }
+      ?: response.file_type
+      ?: AtlasApi.expectedFileType(mime)
+    val plainSize = finalRequest?.size ?: response.size ?: 0L
+    val fileName = finalRequest?.file_name?.takeIf { it.isNotBlank() }
+      ?: response.file_name?.takeIf { it.isNotBlank() }
+      ?: fileId
     val encrypted = saltHex.isNotBlank()
     val serverSize = if (encrypted) AtlasFileCrypto.encryptedV2Size(plainSize) else plainSize
     val stored = StoredFile(
       fileId = fileId,
-      name = response.file_name?.takeIf { it.isNotBlank() } ?: fileId,
+      name = fileName,
       mimeType = mime,
       fileType = fileType,
       plaintextSize = plainSize,
@@ -1171,7 +1456,9 @@ class AtlasRepository(private val context: Context) {
       passphrase = returnedPassphrase,
       encrypted = encrypted && returnedPassphrase.isNotBlank(),
       ownerId = currentOwnerId(),
+      folderId = folderId?.takeIf { it.isNotBlank() },
     )
+    val quota = runCatching { api.me().quota }.getOrNull()
     update { s ->
       val updatedFiles = listOf(stored) + s.localFiles.filterNot { it.fileId == fileId }
       val updatedSecrets = if (stored.encrypted) {
@@ -1186,9 +1473,17 @@ class AtlasRepository(private val context: Context) {
           )
       } else s.secrets
       val updatedAuth = s.auth?.let { auth ->
-        response.quota?.let { auth.copy(quota = it) } ?: auth
+        val nextQuota = quota ?: auth.quota
+        auth.copy(quota = nextQuota)
       }
-      s.copy(localFiles = updatedFiles, secrets = updatedSecrets, auth = updatedAuth)
+      s.copy(
+        localFiles = updatedFiles,
+        secrets = updatedSecrets,
+        auth = updatedAuth,
+        pendingUrlPassphrases = if (requestId != null) {
+          s.pendingUrlPassphrases - requestId
+        } else s.pendingUrlPassphrases,
+      )
     }
     if (stored.encrypted) {
       pushPassphraseToVaultIfUnlocked(fileId, returnedPassphrase)
@@ -1282,6 +1577,31 @@ class AtlasRepository(private val context: Context) {
     }
   }
 
+  suspend fun cancelDownloadRequest(requestId: String) {
+    try {
+      api.cancelDownloadRequest(requestId)
+    } catch (e: AtlasApiException) {
+      handlePendingError(e)
+      throw e
+    }
+  }
+
+  suspend fun moveFile(fileId: String, folderId: String?) {
+    try {
+      api.moveFile(fileId, folderId)
+    } catch (e: AtlasApiException) {
+      handlePendingError(e)
+      throw e
+    }
+    update { s ->
+      s.copy(
+        localFiles = s.localFiles.map { file ->
+          if (file.fileId == fileId) file.copy(folderId = folderId?.takeIf { it.isNotBlank() }) else file
+        },
+      )
+    }
+  }
+
   suspend fun deleteFile(fileId: String, dto: FileDto? = null) {
     try {
       api.deleteFile(fileId)
@@ -1339,12 +1659,12 @@ class AtlasRepository(private val context: Context) {
         val n = reader.read(buf)
         if (n < 0) break
         if (builder.length + n > 2_000_000) {
-          throw IllegalArgumentException("URL list file is too large")
+          throw IllegalArgumentException(tr(R.string.atlas_url_list_file_is_too_large_8d2278bb))
         }
         builder.append(buf, 0, n)
       }
       builder.toString()
-    } ?: throw IOException("Could not open the selected URL list file")
+    } ?: throw IOException(tr(R.string.atlas_could_not_open_the_selected_url_list_fil_b86abf2a))
     return parseUrlList(text)
   }
 
@@ -1422,7 +1742,7 @@ class AtlasRepository(private val context: Context) {
     }
     response.use { resp ->
       val out = context.contentResolver.openOutputStream(destinationUri, "wt")
-        ?: throw IOException("Cannot open destination file")
+        ?: throw IOException(tr(R.string.atlas_cannot_open_destination_file_822d6584))
       try {
         out.buffered().use { dest ->
           AtlasFileCrypto.decryptOrCopyStream(
@@ -1430,7 +1750,6 @@ class AtlasRepository(private val context: Context) {
             dest = dest,
             passphrase = pass,
             expectedSaltHex = saltHex.takeIf { it.isNotBlank() },
-            legacyAllowed = encryptedByMeta || !pass.isNullOrBlank(),
             onProgress = onProgress,
           )
         }
@@ -1461,7 +1780,7 @@ class AtlasRepository(private val context: Context) {
     val buf = ByteArray(8192)
     while (remaining > 0) {
       val n = input.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
-      if (n < 0) throw IOException("Unexpected end of response while skipping")
+      if (n < 0) throw IOException(tr(R.string.atlas_unexpected_end_of_response_while_skippin_7a831840))
       remaining -= n
     }
   }
@@ -1504,7 +1823,7 @@ class AtlasRepository(private val context: Context) {
   suspend fun prepareAccountPlayback(request: PlaybackRequest): PreparedPlayback {
     val st = _state.value
     val fileId = request.fileId
-    if (fileId.isBlank()) throw IllegalArgumentException("File ID is required")
+    if (fileId.isBlank()) throw IllegalArgumentException(tr(R.string.atlas_file_id_is_required_60abca5b))
     val local = st.localFiles.firstOrNull { it.fileId == fileId }
     val secret = st.secrets[fileId]
     val dto = request.dto
@@ -1515,7 +1834,6 @@ class AtlasRepository(private val context: Context) {
     val storedPass = secret?.passphrase?.takeIf { it.isNotBlank() }
       ?: local?.passphrase?.takeIf { it.isNotBlank() }
     val pass = request.passphrase?.takeIf { it.isNotBlank() } ?: storedPass
-    val legacyAllowed = encryptedByMeta || !pass.isNullOrBlank()
     val mime = request.mimeType.takeIf { it.isNotBlank() && it != "application/octet-stream" }
       ?: dto?.mime_type?.takeIf { it.isNotBlank() }
       ?: local?.mimeType?.takeIf { it.isNotBlank() }
@@ -1534,7 +1852,6 @@ class AtlasRepository(private val context: Context) {
       fetcher = fetcher,
       passphrase = pass,
       expectedSaltHex = saltHex.takeIf { it.isNotBlank() },
-      legacyAllowed = legacyAllowed,
       plaintextSizeHint = hint,
     )
     val isVideo = fileType == "video" || mime.lowercase().startsWith("video/")
@@ -1551,7 +1868,7 @@ class AtlasRepository(private val context: Context) {
 
   suspend fun preparePublicPlayback(request: PlaybackRequest): PreparedPlayback {
     val token = request.publicToken?.trim().orEmpty()
-    if (token.isEmpty()) throw IllegalArgumentException("Share token is required")
+    if (token.isEmpty()) throw IllegalArgumentException(tr(R.string.atlas_share_token_is_required_ceda9ac9))
     val pass = request.passphrase?.takeIf { it.isNotBlank() }
     val fetcher = ByteRangeFetcher { start, endInclusive ->
       fetchPublicRange(token, start, endInclusive)
@@ -1560,7 +1877,6 @@ class AtlasRepository(private val context: Context) {
       fetcher = fetcher,
       passphrase = pass,
       expectedSaltHex = null,
-      legacyAllowed = !pass.isNullOrBlank(),
       plaintextSizeHint = request.sizeHint,
     )
     val mime = request.mimeType.takeIf { it.isNotBlank() } ?: "application/octet-stream"
@@ -1589,8 +1905,11 @@ class AtlasRepository(private val context: Context) {
 
   fun hasLocalThumbnail(fileId: String): Boolean {
     if (fileId.isBlank()) return false
+    localThumbnailPresence[fileId]?.let { return it }
     val file = thumbnailFile(fileId)
-    return file.exists() && file.length() > 0L
+    val exists = file.exists() && file.length() > 0L
+    localThumbnailPresence[fileId] = exists
+    return exists
   }
 
   private fun decodeSampledImage(source: File): Bitmap? {
@@ -1675,7 +1994,9 @@ class AtlasRepository(private val context: Context) {
       }
       if (cropped !== bitmap) cropped.recycle()
       bitmap.recycle()
-      dest.length() > 0L
+      val ok = dest.length() > 0L
+      if (ok) localThumbnailPresence[fileId] = true
+      ok
     } catch (_: Throwable) {
       runCatching { bitmap.recycle() }
       false
@@ -1683,12 +2004,11 @@ class AtlasRepository(private val context: Context) {
   }
 
   suspend fun loadThumbnail(fileId: String): ByteArray? {
-    thumbnailCache[fileId]?.let { return it }
+    thumbnailCache.get(fileId)?.let { return it }
     if (fileId.isNotBlank() && hasLocalThumbnail(fileId)) {
       val localBytes = try { thumbnailFile(fileId).readBytes() } catch (_: Throwable) { null }
       if (localBytes != null && localBytes.isNotEmpty()) {
-        if (thumbnailCache.size > 64) thumbnailCache.clear()
-        thumbnailCache[fileId] = localBytes
+        thumbnailCache.put(fileId, localBytes)
         thumbnailMisses.remove(fileId)
         return localBytes
       }
@@ -1716,7 +2036,7 @@ class AtlasRepository(private val context: Context) {
         null
       } else {
         try {
-          AtlasFileCrypto.decryptOrCopyBytes(bytes, pass, saltHex, legacyAllowed = !saltHex.isNullOrBlank())
+          AtlasFileCrypto.decryptOrCopyBytes(bytes, pass, saltHex)
         } catch (_: CorruptEncryptedFileException) {
           null
         } catch (_: PassphraseRequiredException) {
@@ -1727,17 +2047,48 @@ class AtlasRepository(private val context: Context) {
       bytes
     }
     if (decrypted != null) {
-      if (thumbnailCache.size > 64) thumbnailCache.clear()
-      thumbnailCache[fileId] = decrypted
+      thumbnailCache.put(fileId, decrypted)
+      thumbnailMisses.remove(fileId)
+      // Persist server-fetched thumbnails locally so later scrolls/cold starts
+      // read from disk instead of downloading and decrypting again.
+      if (!hasLocalThumbnail(fileId)) {
+        runCatching {
+          val dest = thumbnailFile(fileId)
+          val tmp = File(dest.parentFile, "${dest.name}.tmp")
+          tmp.writeBytes(decrypted)
+          if (!tmp.renameTo(dest)) {
+            dest.writeBytes(decrypted)
+            tmp.delete()
+          }
+          if (dest.length() > 0L) localThumbnailPresence[fileId] = true
+        }
+      }
     }
     return decrypted
   }
 
-  fun cachedThumbnail(fileId: String): ByteArray? = thumbnailCache[fileId]
+  fun cachedThumbnail(fileId: String): ByteArray? = thumbnailCache.get(fileId)
+
+  fun cachedThumbnailBitmap(fileId: String): Bitmap? = thumbnailBitmapCache.get(fileId)
+
+  suspend fun loadThumbnailBitmap(fileId: String): Bitmap? {
+    if (fileId.isBlank()) return null
+    thumbnailBitmapCache.get(fileId)?.let { return it }
+    val bytes = loadThumbnail(fileId) ?: return null
+    val bitmap = try {
+      BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    } catch (_: Throwable) {
+      null
+    } ?: return null
+    thumbnailBitmapCache.put(fileId, bitmap)
+    return bitmap
+  }
 
   fun clearThumbnailCache() {
-    thumbnailCache.clear()
+    thumbnailCache.evictAll()
+    thumbnailBitmapCache.evictAll()
     thumbnailMisses.clear()
+    localThumbnailPresence.clear()
   }
 
   fun sanitizeSuggestedName(name: String): String = sanitizeFileName(name)

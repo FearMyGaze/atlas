@@ -1,5 +1,8 @@
 package com.atlas.app.data
 
+import com.atlas.app.R
+import com.atlas.app.tr
+
 import com.atlas.app.BuildConfig
 import java.util.Locale
 
@@ -173,6 +176,9 @@ data class UploadCompleteResponse(
 )
 
 data class UrlDownloadResponse(
+  val id: String? = null,
+  val request_id: String? = null,
+  val status: String? = null,
   val file_id: String? = null,
   val salt: String? = null,
   val passphrase: String? = null,
@@ -195,7 +201,43 @@ data class DownloadRequestDto(
   val error_message: String? = null,
   val file_id: String? = null,
   val file_name: String? = null,
+  val salt: String? = null,
+  val mime_type: String? = null,
+  val file_type: String? = null,
+  val size: Long? = null,
   val created_at: String? = null,
+)
+
+data class EncryptedNotificationDto(
+  val id: String? = null,
+  val user_id: String? = null,
+  val ciphertext: String? = null,
+  val nonce: String? = null,
+  val key_id: String? = null,
+  val created_at: String? = null,
+)
+
+data class AppNotification(
+  val id: String = "",
+  val title: String = "",
+  val body: String = "",
+  val status: String = "",
+  val url: String = "",
+  val fileName: String = "",
+  val fileId: String = "",
+  val requestId: String = "",
+  val createdAt: String = "",
+)
+
+data class NotificationPayload(
+  val title: String = "",
+  val body: String = "",
+  val status: String = "",
+  val url: String = "",
+  val fileName: String = "",
+  val fileId: String = "",
+  val requestId: String = "",
+  val createdAt: String = "",
 )
 
 data class VaultDto(
@@ -302,13 +344,15 @@ data class StoredState(
   val localFiles: List<StoredFile> = emptyList(),
   val createdShares: List<StoredShare> = emptyList(),
   val playbackPositions: Map<String, Long> = emptyMap(),
+  val notificationKeys: Map<String, String> = emptyMap(),
+  val pendingUrlPassphrases: Map<String, String> = emptyMap(),
   val biometricLockEnabled: Boolean = false,
 )
 
 fun formatBytes(bytes: Long): String {
-  if (bytes < 0) return "0 B"
-  if (bytes < 1024) return "$bytes B"
-  val units = arrayOf("KiB", "MiB", "GiB", "TiB")
+  if (bytes < 0) return tr(R.string.atlas_0_b_3dd9896c)
+  if (bytes < 1024) return "$bytes " + tr(R.string.atlas_b_ae4f281d)
+  val units = arrayOf(tr(R.string.atlas_kib_ca54b094), tr(R.string.atlas_mib_0531de27), tr(R.string.atlas_gib_3b181930), tr(R.string.atlas_tib_f36083fe))
   var value = bytes.toDouble()
   var idx = -1
   while (value >= 1024.0 && idx < units.lastIndex) {

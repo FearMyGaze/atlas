@@ -61,22 +61,7 @@ class AtlasFileCryptoTest {
   }
 
   @Test
-  fun decryptsLegacyGoFixture() {
-    val meta = resourceJson("go_encrypted.json")
-    val encrypted = resourceBytes("go_encrypted.bin")
-    val passphrase = meta.get("passphrase").asString
-    val saltHex = meta.get("salt").asString
-    val plain = AtlasFileCrypto.decryptLegacyBytes(encrypted, passphrase, saltHex)
-    assertEquals(meta.get("plaintext_size").asLong, plain.size.toLong())
-    assertEquals(meta.get("plaintext_sha256").asString, sha256(plain))
-    for (i in plain.indices) {
-      val expected = ((i * 31 + 7) % 251).toByte()
-      if (plain[i] != expected) error("plaintext mismatch at $i")
-    }
-  }
-
-  @Test
-  fun decryptOrCopyDetectsV2AndLegacy() {
+  fun decryptOrCopyDetectsV2AndCopiesPlaintext() {
     val v2Meta = resourceJson("v2_encrypted.json")
     val v2Plain = AtlasFileCrypto.decryptOrCopyBytes(
       resourceBytes("v2_encrypted.bin"),
@@ -85,16 +70,16 @@ class AtlasFileCryptoTest {
     )
     assertEquals(v2Meta.get("plaintext_sha256").asString, sha256(v2Plain))
 
-    val legacyMeta = resourceJson("go_encrypted.json")
-    val legacyPlain = AtlasFileCrypto.decryptOrCopyBytes(
-      resourceBytes("go_encrypted.bin"),
-      legacyMeta.get("passphrase").asString,
-      legacyMeta.get("salt").asString,
-    )
-    assertEquals(legacyMeta.get("plaintext_sha256").asString, sha256(legacyPlain))
+    assertThrows(CorruptEncryptedFileException::class.java) {
+      AtlasFileCrypto.decryptOrCopyBytes(
+        resourceBytes("go_encrypted.bin"),
+        resourceJson("go_encrypted.json").get("passphrase").asString,
+        resourceJson("go_encrypted.json").get("salt").asString,
+      )
+    }
 
     val plaintext = "not encrypted at all".toByteArray()
-    val copied = AtlasFileCrypto.decryptOrCopyBytes(plaintext, null, null, legacyAllowed = false)
+    val copied = AtlasFileCrypto.decryptOrCopyBytes(plaintext, null, null)
     assertArrayEquals(plaintext, copied)
     assertThrows(PassphraseRequiredException::class.java) {
       AtlasFileCrypto.decryptOrCopyBytes(resourceBytes("v2_encrypted.bin"), null, null)
@@ -117,17 +102,6 @@ class AtlasFileCryptoTest {
       AtlasFileCrypto.decryptV2Bytes(encrypted, meta.get("passphrase").asString, "ffffffffffffffffffffffffffffffff")
     }
 
-    val legacyMeta = resourceJson("go_encrypted.json")
-    val legacy = resourceBytes("go_encrypted.bin")
-    val legacyTampered = legacy.copyOf()
-    legacyTampered[legacyTampered.lastIndex] = (legacyTampered[legacyTampered.lastIndex].toInt() xor 0x01).toByte()
-    assertThrows(CorruptEncryptedFileException::class.java) {
-      AtlasFileCrypto.decryptLegacyBytes(
-        legacyTampered,
-        legacyMeta.get("passphrase").asString,
-        legacyMeta.get("salt").asString,
-      )
-    }
   }
 
   @Test

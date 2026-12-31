@@ -334,7 +334,7 @@ Errors:
 ## Downloads
 
 ### POST /downloads
-Download media from a URL via yt-dlp. The server downloads the file, processes (thumbnail), then encrypts the main file with XChaCha20-Poly1305 chunked AEAD using a key derived from the passphrase + random salt via Argon2id, and stores it. The client receives the `file_id`, `salt`, `passphrase`, and encryption metadata — only the client can decrypt.
+Queue a media download from a URL via yt-dlp. The server validates the request, creates the `download_requests` record and random salt, then returns `202` immediately. A per-URL background yt-dlp task downloads, processes (thumbnail), encrypts with XChaCha20-Poly1305 chunked AEAD using a key derived from the passphrase + random salt via Argon2id, stores the file, and updates the request status. Only the client can decrypt. Clients poll `GET /downloads/requests/{id}` until `status` is `success`, `failed`, or `cancelled`, then use the returned `salt`, `passphrase`, and file metadata.
 
 File format on disk (v2):
 
@@ -348,37 +348,36 @@ Argon2id derives 64 bytes from passphrase + salt; the first 32 bytes are the AEA
 
 The client downloads via `GET /files/{id}` (returns the raw file with header), parses the header to locate chunks, requests byte ranges for only the needed chunks, verifies each chunk's Poly1305 tag (including header/index AAD), and decrypts with XChaCha20-Poly1305. Chunk sizes are fixed except the last, so any byte range can be addressed directly. No segmentation is needed — the single encrypted file supports Range requests for byte-range decryption.
 
-Legacy compatibility: files created before v2 use `salt(16) || counter_start(8) || meta_mac(32) || chunk_count(4) || chunk_macs(N*32) || CTR_ciphertext` (AES-256-CTR + per-chunk HMAC-SHA256, 1 MiB chunks). Clients detect the absence of the `ATLAS2\0\0` magic and decrypt those files with the legacy format; the server still supports legacy decryption for fixtures/tests and does not rewrite existing files.
+Legacy compatibility: legacy AES-256-CTR + HMAC-SHA256 files are no longer supported by the server or Android client; only the `ATLAS2\0\0` v2 format is accepted. Unsalted files remain plaintext. Encrypted files without v2 metadata are treated as unsupported/corrupt.
 
 Security restrictions:
 - `url` must be `http` or `https`, contain no embedded credentials, and not target localhost, private/link-local/CGNAT/metadata/documentation/reserved IPs, or `.local`/`.internal`/`.home.arpa` hostnames. Resolved DNS addresses are checked against the same blocklist before yt-dlp runs. Rejected URLs return `400 URL_NOT_ALLOWED`.
 - `passphrase`, if supplied, must be 12-128 characters; shorter or longer values return `400 WEAK_PASSPHRASE`.
 - `format` is validated against a restricted allowlist charset (max 256 chars) and passed after yt-dlp safety flags (`--ignore-config`, `--no-playlist`, `--`, timeout, max-filesize). Invalid values return `400 INVALID_REQUEST`.
 - The download is bounded by `MAX_DOWNLOAD_SIZE`, remaining quota, and `DOWNLOAD_TIMEOUT_SECONDS`; encryption streams to disk instead of buffering the file in memory.
-- Each attempt is logged server-side (user id, URL, format, outcome) and persisted in the `download_requests` collection with status `pending`, `success`, or `failed`, plus `error_code` on failure. The passphrase is never logged or stored in the request history.
+- Each attempt is logged server-side (user id, URL, format, outcome) with Greece-local (`Europe/Athens`) start and finish timestamps and persisted in the `download_requests` collection with status `pending`, `processing`, `success`, `failed`, or `cancelled`, plus `error_code`/`error_message` on failure. The passphrase is never logged or stored in the request history; the salt and resulting file metadata are stored for polling clients. Stale pending/processing requests older than twice the download timeout are marked failed on read.
+- Duplicate requests for the same URL are checked per user only. If the same user already has a fresh `pending` request for that URL, the server returns `409 URL_DOWNLOAD_IN_PROGRESS`; if the same user already has a `success` request whose file still exists and has not been deleted, it returns `409 URL_ALREADY_DOWNLOADED`. Failed attempts and URLs whose stored file was deleted can be requested again. Other users are unaffected.
 
 ```
 Body (JSON):
 {
   "url":        string (required) — YouTube, SoundCloud, or any yt-dlp-supported URL,
   "passphrase": string (optional) — if omitted, server generates a 64-char hex passphrase; if provided must be 12-128 chars,
-  "format":     string (optional) — validated yt-dlp format selector (default "bv*+ba/b", use "bestaudio" for audio-only)
+  "format":     string (optional) — validated yt-dlp format selector (default "bv*+ba/b", use "bestaudio" for audio-only),
+  "folder_id":  string (optional) — destination folder owned by the user; omit/empty for root
 }
 
 Auth: Bearer token + X-Session-ID
 
-Response 201:
+Response 202:
 {
-  "file_id":    "...",
-  "salt":       "ab12cd34...",    // hex-encoded 16-byte salt (client needs this + passphrase to decrypt)
-  "passphrase": "...",            // the passphrase used for encryption
-  "encryption": "xchacha20poly1305",
-  "encryption_version": 2,
-  "file_name":  "...",
-  "mime_type":  "video/mp4",
-  "file_type":  "video",
-  "size":       12345,            // original file size in bytes
-  "quota":      { "quota_bytes": 53687091200, "usage_bytes": 12345 }
+  "id":                   "...",
+  "request_id":           "...",
+  "status":               "pending",
+  "salt":                 "ab12cd34...",   // hex-encoded 16-byte salt (client needs this + passphrase to decrypt)
+  "passphrase":           "...",           // the passphrase used for encryption
+  "encryption":           "xchacha20poly1305",
+  "encryption_version":   2
 }
 ```
 
@@ -391,6 +390,11 @@ Errors:
 | 400 | DOWNLOAD_FAILED | yt-dlp failed to download from the provided URL or timed out |
 | 400 | UNSUPPORTED_FILE_TYPE | Downloaded file extension is not in the MIME whitelist |
 | 401 | UNAUTHORIZED | No auth header |
+| 409 | URL_ALREADY_DOWNLOADED | This user already downloaded this URL and the file still exists |
+| 409 | URL_DOWNLOAD_IN_PROGRESS | This user already has a pending download for this URL |
+| 409 | DOWNLOAD_CANCELLED | Download was cancelled by the user |
+| 404 | DOWNLOAD_REQUEST_NOT_FOUND | Download request not found or not owned |
+| 409 | DOWNLOAD_NOT_ACTIVE | Download request already finished |
 | 413 | QUOTA_EXCEEDED_UPLOAD | No remaining quota for the download or file exceeds `MAX_DOWNLOAD_SIZE` |
 | 500 | INTERNAL_ERROR | Server-side processing error |
 
@@ -408,11 +412,15 @@ Response 200:
     "user_id":       "...",
     "url":           "https://example.com/video",
     "format":        "bv*+ba/b",
-    "status":        "failed",        // "pending" | "success" | "failed"
+    "status":        "failed",        // "pending" | "success" | "failed" | "cancelled"
     "error_code":    "DOWNLOAD_FAILED",
-    "error_message": "",
+    "error_message": "ERROR: ...",    // original yt-dlp failure detail when available
     "file_id":       "",
     "file_name":     "",
+    "salt":          "ab12cd34...",
+    "mime_type":     "video/mp4",
+    "file_type":     "video",
+    "size":          12345,
     "created_at":    "2026-05-22T21:08:39Z"
   }
 ]
@@ -424,6 +432,157 @@ Errors:
 | 401 | UNAUTHORIZED | No auth header |
 | 404 | NO_DOWNLOAD_REQUESTS | User has no URL download requests |
 | 500 | INTERNAL_ERROR | Failed to list download requests |
+
+### GET /downloads/requests/{id}
+Read a single URL download request owned by the authenticated user. Used by clients to poll background downloads. Stale pending/processing requests are marked failed with `DOWNLOAD_FAILED`.
+
+```
+No body required.
+Auth: Bearer token + X-Session-ID
+
+Response 200:
+{
+  "id":            "...",
+  "user_id":       "...",
+  "url":           "https://example.com/video",
+  "format":        "bv*+ba/b",
+  "status":        "success",        // "pending" | "processing" | "success" | "failed" | "cancelled"
+  "error_code":    "",
+  "error_message": "",
+  "file_id":       "...",
+  "file_name":     "video.mp4",
+  "salt":          "ab12cd34...",
+  "mime_type":     "video/mp4",
+  "file_type":     "video",
+  "size":          12345,
+  "created_at":    "2026-05-22T21:08:39Z"
+}
+```
+
+Errors:
+| Status | Code | Scenario |
+|--------|------|----------|
+| 401 | UNAUTHORIZED | No auth header |
+| 404 | DOWNLOAD_REQUEST_NOT_FOUND | Request not found or not owned by user |
+| 500 | INTERNAL_ERROR | Failed to load download request |
+
+### DELETE /downloads/requests/{id}
+Cancel an active (pending or processing) URL download owned by the authenticated user. Terminates the running yt-dlp process and marks the request `cancelled`. Cancelling an already-cancelled request returns it unchanged.
+
+```
+No body required.
+Auth: Bearer token + X-Session-ID
+
+Response 200:
+{ "id": "...", "status": "cancelled", "error_code": "DOWNLOAD_CANCELLED", "error_message": "Cancelled by user", ... }
+```
+
+Errors:
+| Status | Code | Scenario |
+|--------|------|----------|
+| 401 | UNAUTHORIZED | No auth header |
+| 404 | DOWNLOAD_REQUEST_NOT_FOUND | Request not found or not owned by user |
+| 409 | DOWNLOAD_NOT_ACTIVE | Request already finished (success or failed) |
+| 500 | INTERNAL_ERROR | Failed to update download request |
+
+---
+
+## Notifications
+
+Notification history is stored server-side as opaque client-encrypted payloads. The server only stores `ciphertext`, `nonce`, and `key_id`; it never receives the notification encryption key or plaintext title/body/URL. Clients encrypt locally and decrypt only inside the app. No system notifications are posted by the Android client.
+
+### GET /notifications
+List the current user's encrypted notification records, newest first.
+
+```
+No body required.
+Auth: Bearer token + X-Session-ID
+
+Response 200:
+[
+  {
+    "id":         "...",
+    "user_id":    "...",
+    "ciphertext": "hex...",
+    "nonce":      "hex (24 bytes)...",
+    "key_id":     "device-key-id",
+    "created_at": "2026-05-22T21:08:39Z"
+  }
+]
+```
+
+Errors:
+| Status | Code | Scenario |
+|--------|------|----------|
+| 401 | UNAUTHORIZED | No auth header |
+| 404 | NO_NOTIFICATIONS | User has no notification records |
+| 500 | INTERNAL_ERROR | Failed to list notifications |
+
+### POST /notifications
+Store an encrypted notification payload.
+
+```
+Body (JSON):
+{
+  "ciphertext": "hex...",   // XChaCha20-Poly1305 sealed UTF-8 JSON payload (max 64 KiB hex)
+  "nonce":      "hex...",   // 24-byte nonce (48 hex chars)
+  "key_id":     "key-id"    // alphanumeric/underscore/hyphen device key identifier (max 128)
+}
+
+Auth: Bearer token + X-Session-ID
+
+Response 201:
+{
+  "id":         "...",
+  "user_id":    "...",
+  "ciphertext": "hex...",
+  "nonce":      "hex...",
+  "key_id":     "key-id",
+  "created_at": "2026-05-22T21:08:39Z"
+}
+```
+
+Errors:
+| Status | Code | Scenario |
+|--------|------|----------|
+| 400 | INVALID_REQUEST | Missing/invalid ciphertext, nonce, or key_id |
+| 401 | UNAUTHORIZED | No auth header |
+| 500 | INTERNAL_ERROR | Failed to store notification |
+
+### DELETE /notifications/{id}
+Delete one notification record owned by the current user.
+
+```
+No body required.
+Auth: Bearer token + X-Session-ID
+
+Response 200:
+{ "deleted": "..." }
+```
+
+Errors:
+| Status | Code | Scenario |
+|--------|------|----------|
+| 401 | UNAUTHORIZED | No auth header |
+| 404 | NOTIFICATION_NOT_FOUND | Notification not found or not owned by user |
+| 500 | INTERNAL_ERROR | Failed to delete notification |
+
+### DELETE /notifications
+Clear all notification records for the current user.
+
+```
+No body required.
+Auth: Bearer token + X-Session-ID
+
+Response 200:
+{ "cleared": true }
+```
+
+Errors:
+| Status | Code | Scenario |
+|--------|------|----------|
+| 401 | UNAUTHORIZED | No auth header |
+| 500 | INTERNAL_ERROR | Failed to clear notifications |
 
 ---
 
@@ -448,7 +607,7 @@ Errors:
 | 500 | INTERNAL_ERROR | Failed to list files |
 
 ### GET /files/{id}
-Download a file. Supports HTTP Range requests (206 Partial Content) for all files — enables seeking and scrubbing in media players. Unencrypted files are served with proper MIME type and inline disposition. Encrypted files are served as raw v2 AEAD data (`ATLAS2\0\0...`) or legacy AES-CTR/HMAC data with Range support so the client can request byte ranges and decrypt only what it needs. Clients should inspect the magic prefix (`ATLAS2\0\0`) to distinguish v2 from legacy files.
+Download a file. Supports HTTP Range requests (206 Partial Content) for all files — enables seeking and scrubbing in media players. Unencrypted files are served with proper MIME type and inline disposition. Encrypted files are served as raw v2 AEAD data (`ATLAS2\0\0...`) with Range support so the client can request byte ranges and decrypt only what it needs. Legacy AES-CTR/HMAC files are unsupported.
 
 ```
 No body required.
@@ -460,7 +619,7 @@ Response 200 (unencrypted):
   Content-Disposition: inline; filename="..."; filename*=UTF-8''... (sanitized/RFC 5987 encoded).
 
 Response 200 (encrypted):
-  Raw header + AEAD chunks (or legacy CTR ciphertext) with Accept-Ranges: bytes,
+  Raw v2 header + AEAD chunks with Accept-Ranges: bytes,
   206 Partial Content, Cache-Control: private, no-store.
   Content-Type: application/octet-stream
   Content-Disposition: attachment; filename="..."; filename*=UTF-8''... (client must decrypt locally)
@@ -477,6 +636,25 @@ Errors:
 | 404 | FILE_NOT_ON_DISK | File data missing on disk |
 | 409 | INTEGRITY_CHECK_FAILED | File is marked as corrupted |
 | 500 | INTERNAL_ERROR | File lookup or open failed |
+
+### PUT /files/{id}
+Move a file to a folder, or to the root by passing `folder_id: null` (or omitting it).
+
+```
+Body: { "folder_id": "folder_id" | null }
+Auth: Bearer token + X-Session-ID
+
+Response 200: updated file record
+```
+
+Errors:
+| Status | Code | Scenario |
+|--------|------|----------|
+| 400 | INVALID_REQUEST | Malformed body or invalid folder id |
+| 401 | UNAUTHORIZED | No auth header |
+| 404 | FILE_NOT_FOUND | File record missing or not owned by user |
+| 404 | FOLDER_NOT_FOUND | Target folder missing or not owned by user |
+| 500 | INTERNAL_ERROR | Failed to update file |
 
 ### DELETE /files/{id}
 Soft-delete a file. Reclaims quota immediately. File can be restored within 90d.

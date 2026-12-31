@@ -6,15 +6,18 @@ use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use rand::{rngs::OsRng, RngCore};
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::Arc;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::process::Command;
+use tokio::sync::Notify;
 
 use crate::extractors::{AuthUser, RequestBody};
-use crate::http::{new_id, quota_info, read_json, write_json_value};
+use crate::http::{new_id, read_json, write_json_value};
 use crate::i18n;
 use crate::state::AppState;
 use crate::types::{ApiError, DownloadRequest, File, PbTime};
@@ -152,8 +155,6 @@ async fn encrypt_file_to_path(
 
 struct DownloadSuccess {
     file_id: String,
-    salt_hex: String,
-    passphrase: String,
     file_name: String,
     mime_type: String,
     file_type: String,
@@ -165,12 +166,68 @@ enum DownloadOutcome {
     Failure {
         status: StatusCode,
         error_code: &'static str,
+        error_message: String,
     },
+    Cancelled,
 }
 
 impl DownloadOutcome {
     fn failure(status: StatusCode, error_code: &'static str) -> Self {
-        Self::Failure { status, error_code }
+        Self::Failure {
+            status,
+            error_code,
+            error_message: String::new(),
+        }
+    }
+
+    fn failure_with_message(
+        status: StatusCode,
+        error_code: &'static str,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::Failure {
+            status,
+            error_code,
+            error_message: message.into(),
+        }
+    }
+}
+
+static DOWNLOAD_CANCELS: OnceLock<Mutex<HashMap<String, Arc<Notify>>>> = OnceLock::new();
+
+fn download_cancels() -> &'static Mutex<HashMap<String, Arc<Notify>>> {
+    DOWNLOAD_CANCELS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_download_cancel(request_id: &str) -> Arc<Notify> {
+    let notify = Arc::new(Notify::new());
+    if let Ok(mut map) = download_cancels().lock() {
+        map.insert(request_id.to_string(), notify.clone());
+    }
+    notify
+}
+
+fn unregister_download_cancel(request_id: &str) {
+    if let Ok(mut map) = download_cancels().lock() {
+        map.remove(request_id);
+    }
+}
+
+fn signal_download_cancel(request_id: &str) {
+    if let Ok(map) = download_cancels().lock() {
+        if let Some(notify) = map.get(request_id) {
+            notify.notify_one();
+        }
+    }
+}
+
+struct CancelGuard {
+    request_id: String,
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        unregister_download_cancel(&self.request_id);
     }
 }
 
@@ -190,6 +247,30 @@ async fn finish_download_request(
     let Some(record) = request.as_mut() else {
         return;
     };
+    let finished_utc = Utc::now();
+    let started_utc = record.created_at.time();
+    let started_at = started_utc
+        .map(crate::time::format_greece)
+        .unwrap_or_default();
+    let finished_at = crate::time::format_greece(finished_utc);
+    let duration_ms = started_utc
+        .map(|started| {
+            finished_utc
+                .signed_duration_since(started)
+                .num_milliseconds()
+        })
+        .unwrap_or(0);
+    tracing::info!(
+        request_id = %record.id,
+        user_id = %record.user_id,
+        url = %record.url,
+        status = status,
+        error_code = error_code,
+        started_at = %started_at,
+        finished_at = %finished_at,
+        duration_ms = duration_ms,
+        "url download finished"
+    );
     record.status = status.to_string();
     record.error_code = error_code.to_string();
     record.error_message = truncate_chars(error_message, 512);
@@ -209,7 +290,7 @@ pub async fn list_download_requests(
     AuthUser(user_id): AuthUser,
     headers: HeaderMap,
 ) -> Response {
-    let requests = match state.auth.list_download_requests(&user_id).await {
+    let mut requests = match state.auth.list_download_requests(&user_id).await {
         Ok(requests) => requests,
         Err(_) => {
             return i18n::write_error(
@@ -219,10 +300,139 @@ pub async fn list_download_requests(
             )
         }
     };
+    let stale_after = chrono::Duration::seconds(
+        (state
+            .cfg
+            .download_timeout
+            .as_secs()
+            .saturating_mul(2)
+            .max(60)) as i64,
+    );
+    for request in requests.iter_mut() {
+        if request.status != "pending" && request.status != "processing" {
+            continue;
+        }
+        let stale = request
+            .created_at
+            .time()
+            .map(|created| Utc::now().signed_duration_since(created) > stale_after)
+            .unwrap_or(true);
+        if stale {
+            request.status = "failed".to_string();
+            request.error_code = "DOWNLOAD_FAILED".to_string();
+            request.error_message =
+                "Download timed out or was interrupted by the server.".to_string();
+            if let Err(err) = state.auth.update_download_request(request).await {
+                tracing::warn!(
+                    request_id = %request.id,
+                    error = %err,
+                    "failed to mark stale download request as failed"
+                );
+            }
+        }
+    }
     if requests.is_empty() {
         return i18n::write_error(&headers, StatusCode::NOT_FOUND, "NO_DOWNLOAD_REQUESTS");
     }
     write_json_value(StatusCode::OK, json!(requests))
+}
+
+pub async fn get_download_request(
+    State(state): State<Arc<AppState>>,
+    AuthUser(user_id): AuthUser,
+    headers: HeaderMap,
+    Path(request_id): Path<String>,
+) -> Response {
+    let mut request = match state.auth.get_download_request(&request_id).await {
+        Ok(Some(request)) if request.user_id == user_id => request,
+        Ok(_) => {
+            return i18n::write_error(
+                &headers,
+                StatusCode::NOT_FOUND,
+                "DOWNLOAD_REQUEST_NOT_FOUND",
+            )
+        }
+        Err(_) => {
+            return i18n::write_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+            )
+        }
+    };
+    if request.status == "pending" || request.status == "processing" {
+        let stale_after = chrono::Duration::seconds(
+            (state
+                .cfg
+                .download_timeout
+                .as_secs()
+                .saturating_mul(2)
+                .max(60)) as i64,
+        );
+        let stale = request
+            .created_at
+            .time()
+            .map(|created| Utc::now().signed_duration_since(created) > stale_after)
+            .unwrap_or(true);
+        if stale {
+            request.status = "failed".to_string();
+            request.error_code = "DOWNLOAD_FAILED".to_string();
+            request.error_message =
+                "Download timed out or was interrupted by the server.".to_string();
+            if let Err(err) = state.auth.update_download_request(&request).await {
+                tracing::warn!(
+                    request_id = %request.id,
+                    error = %err,
+                    "failed to mark stale download request as failed"
+                );
+            }
+        }
+    }
+    write_json_value(StatusCode::OK, json!(request))
+}
+
+pub async fn cancel_download_request(
+    State(state): State<Arc<AppState>>,
+    AuthUser(user_id): AuthUser,
+    headers: HeaderMap,
+    Path(request_id): Path<String>,
+) -> Response {
+    let mut request = match state.auth.get_download_request(&request_id).await {
+        Ok(Some(request)) if request.user_id == user_id => request,
+        Ok(_) => {
+            return i18n::write_error(
+                &headers,
+                StatusCode::NOT_FOUND,
+                "DOWNLOAD_REQUEST_NOT_FOUND",
+            )
+        }
+        Err(_) => {
+            return i18n::write_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+            )
+        }
+    };
+    if request.status != "pending" && request.status != "processing" {
+        if request.status == "cancelled" {
+            return write_json_value(StatusCode::OK, json!(request));
+        }
+        return i18n::write_error(&headers, StatusCode::CONFLICT, "DOWNLOAD_NOT_ACTIVE");
+    }
+    request.status = "cancelled".to_string();
+    request.error_code = "DOWNLOAD_CANCELLED".to_string();
+    request.error_message = "Cancelled by user".to_string();
+    if state.auth.update_download_request(&request).await.is_err() {
+        return i18n::write_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+        );
+    }
+    signal_download_cancel(&request.id);
+    tracing::info!(request_id = %request.id, user_id = %user_id, "url download cancelled");
+    write_json_value(StatusCode::OK, json!(request))
 }
 
 pub async fn download_from_url(
@@ -237,6 +447,7 @@ pub async fn download_from_url(
         url: String,
         passphrase: String,
         format: String,
+        folder_id: Option<String>,
     }
 
     let mut req: Req = match read_json(&body) {
@@ -266,11 +477,88 @@ pub async fn download_from_url(
         user_id = %user_id,
         url = %log_url,
         format = %req.format,
+        started_at = %crate::time::now_greece_string(),
         "url download requested"
     );
 
+    // Prevent duplicate downloads of the same URL for the same user. Failed
+    // attempts do not block retries, and requests whose stored file was deleted
+    // can be downloaded again.
+    match state
+        .auth
+        .find_download_requests_for_url(&user_id, &log_url)
+        .await
+    {
+        Ok(requests) => {
+            let stale_after = chrono::Duration::seconds(
+                (state
+                    .cfg
+                    .download_timeout
+                    .as_secs()
+                    .saturating_mul(2)
+                    .max(60)) as i64,
+            );
+            let pending_fresh = requests.iter().any(|request| {
+                (request.status == "pending" || request.status == "processing")
+                    && request
+                        .created_at
+                        .time()
+                        .map(|created| Utc::now().signed_duration_since(created) <= stale_after)
+                        .unwrap_or(false)
+            });
+            if pending_fresh {
+                tracing::info!(
+                    user_id = %user_id,
+                    url = %log_url,
+                    "duplicate url download request still in progress"
+                );
+                return i18n::write_error(
+                    &headers,
+                    StatusCode::CONFLICT,
+                    "URL_DOWNLOAD_IN_PROGRESS",
+                );
+            }
+
+            let mut already_downloaded = false;
+            for request in requests
+                .iter()
+                .filter(|request| request.status == "success")
+            {
+                if request.file_id.is_empty() {
+                    continue;
+                }
+                if let Ok(Some(file)) = state.auth.get_file(&user_id, &request.file_id).await {
+                    if file.deleted_at.is_zero() {
+                        already_downloaded = true;
+                        break;
+                    }
+                }
+            }
+            if already_downloaded {
+                tracing::info!(
+                    user_id = %user_id,
+                    url = %log_url,
+                    "duplicate url download request already completed"
+                );
+                return i18n::write_error(&headers, StatusCode::CONFLICT, "URL_ALREADY_DOWNLOADED");
+            }
+        }
+        Err(err) => {
+            tracing::warn!(
+                user_id = %user_id,
+                error = %err,
+                "failed to check duplicate url download requests"
+            );
+        }
+    }
+
+    let request_id = new_id();
+    let cancel = register_download_cancel(&request_id);
+    let cancel_guard = CancelGuard {
+        request_id: request_id.clone(),
+    };
     let mut request_record = Some(DownloadRequest {
-        id: new_id(),
+        id: request_id.clone(),
         user_id: user_id.clone(),
         url: log_url.clone(),
         format: truncate_chars(&req.format, 256),
@@ -279,8 +567,19 @@ pub async fn download_from_url(
         error_message: String::new(),
         file_id: String::new(),
         file_name: String::new(),
+        salt: String::new(),
+        mime_type: String::new(),
+        file_type: String::new(),
+        size: 0,
         created_at: PbTime::now(),
     });
+    tracing::info!(
+        request_id = %request_record.as_ref().map(|record| record.id.as_str()).unwrap_or(""),
+        user_id = %user_id,
+        url = %log_url,
+        started_at = %crate::time::now_greece_string(),
+        "url download started"
+    );
     if let Some(record) = request_record.take() {
         match state.auth.create_download_request(&record).await {
             Ok(()) => request_record = Some(record),
@@ -302,7 +601,7 @@ pub async fn download_from_url(
                 &mut request_record,
                 "failed",
                 "URL_NOT_ALLOWED",
-                "",
+                "URL is invalid or uses a disallowed scheme",
                 "",
                 "",
             )
@@ -316,7 +615,7 @@ pub async fn download_from_url(
             &mut request_record,
             "failed",
             "URL_NOT_ALLOWED",
-            "",
+            "URL host resolves to a disallowed or private address",
             "",
             "",
         )
@@ -331,7 +630,7 @@ pub async fn download_from_url(
             &mut request_record,
             "failed",
             "WEAK_PASSPHRASE",
-            "",
+            "Passphrase must be 12-128 characters",
             "",
             "",
         )
@@ -344,12 +643,61 @@ pub async fn download_from_url(
             &mut request_record,
             "failed",
             "INVALID_REQUEST",
-            "",
+            "Invalid yt-dlp format selector",
             "",
             "",
         )
         .await;
         return i18n::write_error(&headers, StatusCode::BAD_REQUEST, "INVALID_REQUEST");
+    }
+    let folder_id = req.folder_id.filter(|id| !id.trim().is_empty());
+    if let Some(folder_id) = folder_id.as_deref() {
+        if !crate::validation::is_safe_id(folder_id) {
+            finish_download_request(
+                &state,
+                &mut request_record,
+                "failed",
+                "INVALID_REQUEST",
+                "Invalid destination folder",
+                "",
+                "",
+            )
+            .await;
+            return i18n::write_error(&headers, StatusCode::BAD_REQUEST, "INVALID_REQUEST");
+        }
+        match state.auth.get_folder(folder_id).await {
+            Ok(Some(folder)) if folder.user_id == user_id => {}
+            Ok(_) => {
+                finish_download_request(
+                    &state,
+                    &mut request_record,
+                    "failed",
+                    "FOLDER_NOT_FOUND",
+                    "Destination folder not found",
+                    "",
+                    "",
+                )
+                .await;
+                return i18n::write_error(&headers, StatusCode::NOT_FOUND, "FOLDER_NOT_FOUND");
+            }
+            Err(_) => {
+                finish_download_request(
+                    &state,
+                    &mut request_record,
+                    "failed",
+                    "INTERNAL_ERROR",
+                    "",
+                    "",
+                    "",
+                )
+                .await;
+                return i18n::write_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "INTERNAL_ERROR",
+                );
+            }
+        }
     }
 
     let q = match state.auth.get_quota(&user_id).await {
@@ -409,7 +757,7 @@ pub async fn download_from_url(
             &mut request_record,
             "failed",
             "QUOTA_EXCEEDED_UPLOAD",
-            "",
+            "Storage quota exceeded",
             "",
             "",
         )
@@ -462,77 +810,132 @@ pub async fn download_from_url(
         );
     }
 
-    let outcome = run_download(
-        &state,
-        &user_id,
-        req.url.clone(),
-        req.passphrase.clone(),
-        req.format.clone(),
-        salt,
-        max_size,
-        &tmp_dir,
-    )
-    .await;
-    let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-
-    match outcome {
-        DownloadOutcome::Success(success) => {
-            finish_download_request(
-                &state,
-                &mut request_record,
-                "success",
-                "",
-                "",
-                &success.file_id,
-                &success.file_name,
-            )
-            .await;
-            let quota = quota_info(&state, &user_id).await;
-            tracing::info!(
-                user_id = %user_id,
-                url = %log_url,
-                file_id = %success.file_id,
-                file_name = %success.file_name,
-                size_bytes = success.size,
-                "url download completed"
-            );
-            write_json_value(
-                StatusCode::CREATED,
-                json!({
-                    "file_id": success.file_id,
-                    "salt": success.salt_hex,
-                    "passphrase": success.passphrase,
-                    "encryption": "xchacha20poly1305",
-                    "encryption_version": 2,
-                    "file_name": success.file_name,
-                    "mime_type": success.mime_type,
-                    "file_type": success.file_type,
-                    "size": success.size,
-                    "quota": quota,
-                }),
-            )
-        }
-        DownloadOutcome::Failure { status, error_code } => {
-            finish_download_request(
-                &state,
-                &mut request_record,
-                "failed",
-                error_code,
-                "",
-                "",
-                "",
-            )
-            .await;
+    let salt_hex = hex::encode(&salt);
+    if let Some(record) = request_record.as_mut() {
+        record.salt = salt_hex.clone();
+        if state.auth.update_download_request(record).await.is_err() {
             tracing::warn!(
-                user_id = %user_id,
-                url = %log_url,
-                status = status.as_u16(),
-                error_code = error_code,
-                "url download failed"
+                request_id = %record.id,
+                "failed to persist salt on url download request"
             );
-            i18n::write_error(&headers, status, error_code)
         }
     }
+    let initial_request_id = request_record
+        .as_ref()
+        .map(|record| record.id.clone())
+        .unwrap_or_else(|| request_id.clone());
+    let response_payload = json!({
+        "id": initial_request_id,
+        "request_id": initial_request_id,
+        "status": "pending",
+        "salt": salt_hex,
+        "passphrase": req.passphrase.clone(),
+        "encryption": "xchacha20poly1305",
+        "encryption_version": 2,
+    });
+
+    let task_state = state.clone();
+    let task_user_id = user_id.clone();
+    let task_url = req.url.clone();
+    let task_passphrase = req.passphrase.clone();
+    let task_format = req.format.clone();
+    let task_folder_id = folder_id.clone();
+    let task_log_url = log_url.clone();
+    let mut task_record = request_record.take();
+    tokio::spawn(async move {
+        let _cancel_guard = cancel_guard;
+        let outcome = run_download(
+            &task_state,
+            &task_user_id,
+            task_url,
+            task_passphrase,
+            task_format,
+            salt,
+            max_size,
+            &tmp_dir,
+            cancel,
+            task_folder_id.as_deref(),
+        )
+        .await;
+        let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+
+        match outcome {
+            DownloadOutcome::Success(success) => {
+                if let Some(record) = task_record.as_mut() {
+                    record.mime_type = success.mime_type.clone();
+                    record.file_type = success.file_type.clone();
+                    record.size = success.size as i64;
+                }
+                finish_download_request(
+                    &task_state,
+                    &mut task_record,
+                    "success",
+                    "",
+                    "",
+                    &success.file_id,
+                    &success.file_name,
+                )
+                .await;
+                tracing::info!(
+                    request_id = %initial_request_id,
+                    user_id = %task_user_id,
+                    url = %task_log_url,
+                    file_id = %success.file_id,
+                    file_name = %success.file_name,
+                    size_bytes = success.size,
+                    finished_at = %crate::time::now_greece_string(),
+                    "url download completed"
+                );
+            }
+            DownloadOutcome::Failure {
+                status,
+                error_code,
+                error_message,
+            } => {
+                finish_download_request(
+                    &task_state,
+                    &mut task_record,
+                    "failed",
+                    error_code,
+                    &error_message,
+                    "",
+                    "",
+                )
+                .await;
+                tracing::warn!(
+                    request_id = %initial_request_id,
+                    user_id = %task_user_id,
+                    url = %task_log_url,
+                    status = status.as_u16(),
+                    error_code = error_code,
+                    error_message = %error_message,
+                    finished_at = %crate::time::now_greece_string(),
+                    "url download failed"
+                );
+            }
+            DownloadOutcome::Cancelled => {
+                finish_download_request(
+                    &task_state,
+                    &mut task_record,
+                    "cancelled",
+                    "DOWNLOAD_CANCELLED",
+                    "Cancelled by user",
+                    "",
+                    "",
+                )
+                .await;
+                tracing::info!(
+                    request_id = %initial_request_id,
+                    user_id = %task_user_id,
+                    url = %task_log_url,
+                    finished_at = %crate::time::now_greece_string(),
+                    "url download cancelled"
+                );
+            }
+        }
+    });
+
+    write_json_value(StatusCode::ACCEPTED, response_payload)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -545,6 +948,8 @@ async fn run_download(
     salt: Vec<u8>,
     max_size: i64,
     tmp_dir: &FsPath,
+    cancel: Arc<Notify>,
+    folder_id: Option<&str>,
 ) -> DownloadOutcome {
     let output_pattern = tmp_dir.join("%(title)s.%(ext)s");
     let mut yt_args: Vec<String> = vec![
@@ -591,28 +996,97 @@ async fn run_download(
     yt_args.push("--".to_string());
     yt_args.push(url.clone());
 
-    let mut command = Command::new("yt-dlp");
-    command.args(&yt_args).kill_on_drop(true);
-    let output = match tokio::time::timeout(state.cfg.download_timeout, command.output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(err)) => {
-            tracing::error!(user_id = %user_id, url = %url, error = %err, stderr = "", "yt-dlp download failed");
-            return DownloadOutcome::failure(StatusCode::BAD_REQUEST, "DOWNLOAD_FAILED");
-        }
-        Err(_) => {
-            tracing::error!(user_id = %user_id, url = %url, "yt-dlp download timed out");
-            return DownloadOutcome::failure(StatusCode::BAD_REQUEST, "DOWNLOAD_FAILED");
+    let stdout_path = tmp_dir.join("yt-dlp.stdout.log");
+    let stderr_path = tmp_dir.join("yt-dlp.stderr.log");
+    let stdout_file = match std::fs::File::create(&stdout_path) {
+        Ok(file) => file,
+        Err(err) => {
+            return DownloadOutcome::failure_with_message(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                format!("could not create yt-dlp log: {err}"),
+            )
         }
     };
-    if !output.status.success() {
+    let stderr_file = match std::fs::File::create(&stderr_path) {
+        Ok(file) => file,
+        Err(err) => {
+            return DownloadOutcome::failure_with_message(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                format!("could not create yt-dlp log: {err}"),
+            )
+        }
+    };
+    let mut command = Command::new("yt-dlp");
+    command
+        .args(&yt_args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file))
+        .kill_on_drop(true);
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            tracing::error!(user_id = %user_id, url = %url, error = %err, "failed to start yt-dlp");
+            return DownloadOutcome::failure_with_message(
+                StatusCode::BAD_REQUEST,
+                "DOWNLOAD_FAILED",
+                format!("failed to start yt-dlp: {err}"),
+            );
+        }
+    };
+    let wait_result = tokio::select! {
+        _ = cancel.notified() => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return DownloadOutcome::Cancelled;
+        }
+        _ = tokio::time::sleep(state.cfg.download_timeout) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            tracing::error!(user_id = %user_id, url = %url, "yt-dlp download timed out");
+            return DownloadOutcome::failure_with_message(
+                StatusCode::BAD_REQUEST,
+                "DOWNLOAD_FAILED",
+                format!("yt-dlp timed out after {} seconds", state.cfg.download_timeout.as_secs()),
+            );
+        }
+        result = child.wait() => result,
+    };
+    let stderr_raw = tokio::fs::read_to_string(&stderr_path)
+        .await
+        .unwrap_or_default();
+    let status = match wait_result {
+        Ok(status) => status,
+        Err(err) => {
+            tracing::error!(user_id = %user_id, url = %url, error = %err, "yt-dlp wait failed");
+            return DownloadOutcome::failure_with_message(
+                StatusCode::BAD_REQUEST,
+                "DOWNLOAD_FAILED",
+                format!("failed while waiting for yt-dlp: {err}"),
+            );
+        }
+    };
+    if !status.success() {
+        let detail = summarize_process_error(&stderr_raw);
         tracing::error!(
             user_id = %user_id,
             url = %url,
-            error = ?output.status,
-            stderr = %String::from_utf8_lossy(&output.stderr),
+            error = ?status,
+            stderr = %truncate_chars(&stderr_raw, 4000),
             "yt-dlp download failed"
         );
-        return DownloadOutcome::failure(StatusCode::BAD_REQUEST, "DOWNLOAD_FAILED");
+        let message = if detail.is_empty() {
+            format!("yt-dlp exited with {status}")
+        } else {
+            detail
+        };
+        return DownloadOutcome::failure_with_message(
+            StatusCode::BAD_REQUEST,
+            "DOWNLOAD_FAILED",
+            message,
+        );
     }
 
     let mut entries = match tokio::fs::read_dir(tmp_dir).await {
@@ -627,7 +1101,12 @@ async fn run_download(
         has_any = true;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name == "cookies.txt" || name.starts_with('.') || name.ends_with(".part") {
+        if name == "cookies.txt"
+            || name.starts_with(".")
+            || name.starts_with("yt-dlp.")
+            || name == "thumbnail.jpg"
+            || name.ends_with(".part")
+        {
             continue;
         }
         if let Ok(meta) = entry.metadata().await {
@@ -804,7 +1283,7 @@ async fn run_download(
     let file = File {
         id: file_id.clone(),
         user_id: user_id.to_string(),
-        folder_id: None,
+        folder_id: folder_id.map(str::to_string),
         size: plain_size as i64,
         mime_type: mime_type.to_string(),
         file_type: file_type.to_string(),
@@ -836,13 +1315,30 @@ async fn run_download(
 
     DownloadOutcome::Success(DownloadSuccess {
         file_id,
-        salt_hex: hex::encode(&salt),
-        passphrase,
         file_name,
         mime_type: mime_type.to_string(),
         file_type: file_type.to_string(),
         size: plain_size,
     })
+}
+
+fn summarize_process_error(raw: &str) -> String {
+    let lines: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if let Some(error_line) = lines
+        .iter()
+        .rev()
+        .find(|line| line.starts_with("ERROR") || line.contains("ERROR:"))
+    {
+        return truncate_chars(error_line, 500);
+    }
+    lines
+        .last()
+        .map(|line| truncate_chars(line, 500))
+        .unwrap_or_default()
 }
 
 async fn file_non_empty(path: &FsPath) -> bool {

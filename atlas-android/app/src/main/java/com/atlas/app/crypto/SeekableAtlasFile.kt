@@ -1,5 +1,9 @@
 package com.atlas.app.crypto
 
+import com.atlas.app.tr
+
+import com.atlas.app.R
+
 import java.io.Closeable
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -16,7 +20,25 @@ import kotlin.math.min
 data class ByteRangeData(
   val bytes: ByteArray,
   val totalSize: Long?,
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (javaClass != other?.javaClass) return false
+
+        other as ByteRangeData
+
+        if (totalSize != other.totalSize) return false
+        if (!bytes.contentEquals(other.bytes)) return false
+
+        return true
+    }
+
+    override fun hashCode(): Int {
+        var result = totalSize.hashCode()
+        result = 31 * result + bytes.contentHashCode()
+        return result
+    }
+}
 
 /** Fetches an inclusive byte range from a remote file. */
 fun interface ByteRangeFetcher {
@@ -24,8 +46,8 @@ fun interface ByteRangeFetcher {
 }
 
 /**
- * Random-access view of an Atlas encrypted (v2 or legacy) or plaintext file
- * stored on the server.
+ * Random-access view of an Atlas v2 encrypted or plaintext file stored on the
+ * server. Legacy encrypted files are no longer supported.
  *
  * Only the requested 1 MiB chunk (plus its authentication tag) is downloaded
  * and decrypted. Plaintext chunks are kept in a small LRU cache and the next
@@ -44,15 +66,6 @@ class SeekableAtlasFile private constructor(
       val header: AtlasFileCrypto.V2Header,
       val headerBytes: ByteArray,
       val aeadKey: ByteArray,
-    ) : Layout
-
-    data class Legacy(
-      val counterStart: Long,
-      val chunkCount: Int,
-      val ctKey: ByteArray,
-      val hmacKey: ByteArray,
-      val ciphertextOffset: Long,
-      val totalEncryptedSize: Long,
     ) : Layout
   }
 
@@ -81,9 +94,9 @@ class SeekableAtlasFile private constructor(
     size: Int,
     prefetch: Boolean = true,
   ): Int {
-    if (closed) throw IOException("Playback source is closed")
+    if (closed) throw IOException(tr(R.string.atlas_playback_source_is_closed_d0ab0742))
     if (position < 0 || offset < 0 || size < 0 || offset > buffer.size - size) {
-      throw IndexOutOfBoundsException("Invalid read position=$position offset=$offset size=$size")
+      throw IndexOutOfBoundsException(tr(R.string.atlas_invalid_read_position_0_offset_1_size_2_17a4e1d8, position, offset, size))
     }
     if (size == 0) return 0
     if (position >= plaintextSize) return -1
@@ -109,12 +122,12 @@ class SeekableAtlasFile private constructor(
 
   private fun loadChunk(index: Int): ByteArray {
     if (index !in 0 until plaintextChunkCount) {
-      throw CorruptEncryptedFileException("Chunk $index is out of range")
+      throw CorruptEncryptedFileException(tr(R.string.atlas_chunk_0_is_out_of_range_c685d090, index))
     }
     var waitFor: CompletableFuture<ByteArray>? = null
     var mine: CompletableFuture<ByteArray>? = null
     synchronized(cacheLock) {
-      if (closed) throw IOException("Playback source is closed")
+      if (closed) throw IOException(tr(R.string.atlas_playback_source_is_closed_d0ab0742))
       chunkCache[index]?.let { return it }
       val existing = inFlight[index]
       if (existing != null) {
@@ -149,29 +162,29 @@ class SeekableAtlasFile private constructor(
       future.get()
     } catch (e: InterruptedException) {
       Thread.currentThread().interrupt()
-      throw IOException("Interrupted while decrypting media", e)
+      throw IOException(tr(R.string.atlas_interrupted_while_decrypting_media_5a1be634), e)
     } catch (e: ExecutionException) {
       val cause = e.cause ?: e
       when (cause) {
         is RuntimeException -> throw cause
         is Error -> throw cause
         is Exception -> throw cause
-        else -> throw IOException("Could not decrypt media", cause)
+        else -> throw IOException(tr(R.string.atlas_could_not_decrypt_media_e7488930), cause)
       }
     }
   }
 
   private fun fetchAndDecryptChunk(index: Int): ByteArray {
-    if (closed) throw IOException("Playback source is closed")
+    if (closed) throw IOException(tr(R.string.atlas_playback_source_is_closed_d0ab0742))
     val plain = when (val l = layout) {
       is Layout.Plain -> {
         val start = index.toLong() * chunkSize.toLong()
         val end = min(plaintextSize - 1L, start + chunkSize.toLong() - 1L)
         val wanted = (end - start + 1L).toInt()
         val fetched = fetcher.fetch(start, end)
-        if (closed) throw IOException("Playback source is closed")
+        if (closed) throw IOException(tr(R.string.atlas_playback_source_is_closed_d0ab0742))
         if (fetched.bytes.size < wanted) {
-          throw CorruptEncryptedFileException("Truncated read at chunk $index")
+          throw CorruptEncryptedFileException(tr(R.string.atlas_truncated_read_at_chunk_0_1c50de83, index))
         }
         if (fetched.bytes.size == wanted) fetched.bytes else fetched.bytes.copyOf(wanted)
       }
@@ -180,38 +193,14 @@ class SeekableAtlasFile private constructor(
         val start = AtlasFileCrypto.v2ChunkOffset(index)
         val length = AtlasFileCrypto.v2SealedLength(l.header, index)
         val fetched = fetcher.fetch(start, start + length.toLong() - 1L)
-        if (closed) throw IOException("Playback source is closed")
+        if (closed) throw IOException(tr(R.string.atlas_playback_source_is_closed_d0ab0742))
         if (fetched.bytes.size != length) {
-          throw CorruptEncryptedFileException("Truncated encrypted chunk $index")
+          throw CorruptEncryptedFileException(tr(R.string.atlas_truncated_encrypted_chunk_0_caa7bd3f, index))
         }
         AtlasFileCrypto.decryptV2Chunk(l.header, l.headerBytes, l.aeadKey, index, fetched.bytes)
       }
-
-      is Layout.Legacy -> {
-        val ciphertextTotal = l.totalEncryptedSize - l.ciphertextOffset
-        val chunkStart = index.toLong() * AtlasFileCrypto.LEGACY_CIPHER_CHUNK.toLong()
-        val remaining = ciphertextTotal - chunkStart
-        if (remaining <= 0L) return ByteArray(0)
-        val chunkLength = min(AtlasFileCrypto.LEGACY_CIPHER_CHUNK.toLong(), remaining).toInt()
-        val macStart =
-          AtlasFileCrypto.LEGACY_HEADER_BASE.toLong() +
-            index.toLong() * AtlasFileCrypto.LEGACY_MAC_LEN.toLong()
-        val mac = fetcher.fetch(macStart, macStart + AtlasFileCrypto.LEGACY_MAC_LEN.toLong() - 1L)
-        if (closed) throw IOException("Playback source is closed")
-        if (mac.bytes.size != AtlasFileCrypto.LEGACY_MAC_LEN) {
-          throw CorruptEncryptedFileException("Truncated chunk MAC for chunk $index")
-        }
-        val ctStart = l.ciphertextOffset + chunkStart
-        val ciphertext = fetcher.fetch(ctStart, ctStart + chunkLength.toLong() - 1L)
-        if (closed) throw IOException("Playback source is closed")
-        if (ciphertext.bytes.size != chunkLength) {
-          throw CorruptEncryptedFileException("Truncated encrypted chunk $index")
-        }
-        AtlasFileCrypto.verifyLegacyChunkMac(l.hmacKey, index, ciphertext.bytes, mac.bytes)
-        AtlasFileCrypto.decryptLegacyChunk(ciphertext.bytes, l.ctKey, l.counterStart, index)
-      }
     }
-    if (closed) throw IOException("Playback source is closed")
+    if (closed) throw IOException(tr(R.string.atlas_playback_source_is_closed_d0ab0742))
     return plain
   }
 
@@ -257,17 +246,12 @@ class SeekableAtlasFile private constructor(
     when (val l = layout) {
       is Layout.Plain -> Unit
       is Layout.V2 -> l.aeadKey.fill(0)
-      is Layout.Legacy -> {
-        l.ctKey.fill(0)
-        l.hmacKey.fill(0)
-      }
     }
   }
 
   companion object {
     private const val MAX_CACHED_CHUNKS = 8
     private const val PREFETCH_AHEAD = 3
-    private const val MAX_LEGACY_CHUNKS = 1_000_000
 
     /**
      * Probes the remote file header, validates/derives keys, and returns a
@@ -278,13 +262,12 @@ class SeekableAtlasFile private constructor(
       fetcher: ByteRangeFetcher,
       passphrase: String?,
       expectedSaltHex: String? = null,
-      legacyAllowed: Boolean = false,
       plaintextSizeHint: Long? = null,
     ): SeekableAtlasFile {
       val probeEnd = (AtlasFileCrypto.V2_HEADER_LEN - 1).toLong()
       val probe = fetcher.fetch(0, probeEnd)
       var bytes = probe.bytes
-      if (bytes.isEmpty()) throw CorruptEncryptedFileException("File is empty")
+      if (bytes.isEmpty()) throw CorruptEncryptedFileException(tr(R.string.atlas_file_is_empty_cfacae74))
       val totalSize = probe.totalSize?.takeIf { it > 0L }
 
       if (bytes.size >= AtlasFileCrypto.V2_MAGIC.size &&
@@ -294,7 +277,7 @@ class SeekableAtlasFile private constructor(
           bytes = fetcher.fetch(0, probeEnd).bytes
         }
         if (bytes.size < AtlasFileCrypto.V2_HEADER_LEN) {
-          throw CorruptEncryptedFileException("Encrypted file header is too short")
+          throw CorruptEncryptedFileException(tr(R.string.atlas_encrypted_file_header_is_too_short_a731ecb1))
         }
         val headerBytes = bytes.copyOfRange(0, AtlasFileCrypto.V2_HEADER_LEN)
         val header = AtlasFileCrypto.parseV2Header(headerBytes)
@@ -302,7 +285,7 @@ class SeekableAtlasFile private constructor(
         val pass = passphrase?.takeIf { it.isNotEmpty() } ?: throw PassphraseRequiredException()
         val expectedEncryptedSize = AtlasFileCrypto.encryptedV2Size(header.plaintextSize)
         if (totalSize != null && totalSize != expectedEncryptedSize) {
-          throw CorruptEncryptedFileException("Encrypted file size mismatch")
+          throw CorruptEncryptedFileException(tr(R.string.atlas_encrypted_file_size_mismatch_fc9f11a8))
         }
         val key = AtlasFileCrypto.deriveV2AeadKey(pass, header.salt)
         val layout = Layout.V2(header, headerBytes, key)
@@ -316,61 +299,13 @@ class SeekableAtlasFile private constructor(
         return file
       }
 
-      if (legacyAllowed) {
-        if (bytes.size < AtlasFileCrypto.LEGACY_HEADER_BASE) {
-          bytes = fetcher.fetch(0, (AtlasFileCrypto.LEGACY_HEADER_BASE - 1).toLong()).bytes
-        }
-        if (bytes.size < AtlasFileCrypto.LEGACY_HEADER_BASE) {
-          throw CorruptEncryptedFileException("Legacy encrypted header is too short")
-        }
-        val base = bytes.copyOfRange(0, AtlasFileCrypto.LEGACY_HEADER_BASE)
-        val salt = base.copyOfRange(0, AtlasFileCrypto.SALT_LEN)
-        AtlasFileCrypto.validateSalt(salt, expectedSaltHex)
-        val counterStart = ByteBuffer.wrap(base, 16, 8).long
-        val chunkCountU = ByteBuffer.wrap(base, 56, 4).int.toLong() and 0xffffffffL
-        if (chunkCountU < 1L || chunkCountU > MAX_LEGACY_CHUNKS.toLong()) {
-          throw CorruptEncryptedFileException("Invalid legacy chunk count")
-        }
-        val chunkCount = chunkCountU.toInt()
-        val ciphertextOffset =
-          AtlasFileCrypto.LEGACY_HEADER_BASE.toLong() +
-            chunkCount.toLong() * AtlasFileCrypto.LEGACY_MAC_LEN.toLong()
-        val encryptedTotal = totalSize
-          ?: throw CorruptEncryptedFileException("Could not determine encrypted file size")
-        if (encryptedTotal < ciphertextOffset) {
-          throw CorruptEncryptedFileException("Invalid legacy encrypted size")
-        }
-        val plainSize = encryptedTotal - ciphertextOffset
-        val expectedChunks = if (plainSize <= 0L) 0 else ((plainSize + AtlasFileCrypto.LEGACY_CIPHER_CHUNK - 1L) / AtlasFileCrypto.LEGACY_CIPHER_CHUNK.toLong()).toInt()
-        if (chunkCount < expectedChunks || chunkCount > expectedChunks + 1) {
-          throw CorruptEncryptedFileException("Legacy chunk count does not match file size")
-        }
-        val pass = passphrase?.takeIf { it.isNotEmpty() } ?: throw PassphraseRequiredException()
-        val fullKey = Argon2.deriveKey(pass, salt)
-        val ctKey = fullKey.copyOfRange(0, 32)
-        val hmacKey = fullKey.copyOfRange(32, 64)
-        fullKey.fill(0)
-        val layout = Layout.Legacy(
-          counterStart = counterStart,
-          chunkCount = chunkCount,
-          ctKey = ctKey,
-          hmacKey = hmacKey,
-          ciphertextOffset = ciphertextOffset,
-          totalEncryptedSize = encryptedTotal,
-        )
-        val file = SeekableAtlasFile(fetcher, layout, plainSize)
-        try {
-          if (file.plaintextSize > 0L) file.loadChunk(0)
-        } catch (e: Throwable) {
-          file.close()
-          throw e
-        }
-        return file
+      if (!expectedSaltHex.isNullOrBlank()) {
+        throw CorruptEncryptedFileException(tr(R.string.atlas_unsupported_encrypted_file_format_only_a_ffa49956))
       }
 
       val fileSize = totalSize
         ?: plaintextSizeHint?.takeIf { it > 0L }
-        ?: throw CorruptEncryptedFileException("Could not determine file size")
+        ?: throw CorruptEncryptedFileException(tr(R.string.atlas_could_not_determine_file_size_2d961246))
       val file = SeekableAtlasFile(fetcher, Layout.Plain(fileSize), fileSize)
       try {
         if (file.plaintextSize > 0L) file.loadChunk(0)

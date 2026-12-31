@@ -1,25 +1,12 @@
-# Remote access override for Cloudflare Tunnel (cloudflared).
+# Remote hardening override for Cloudflare Tunnel deployments.
 #
-# Usage:
-#   make docker-up-cloudflare
-# or:
-#   docker compose --project-directory . --env-file .env \
-#     -f deploy/docker-compose.yml \
-#     -f deploy/docker-compose.cloudflare.yml up -d
+# The cloudflared connector itself lives in deploy/docker-compose.yml so it
+# starts automatically with `docker compose up` / `make docker-up` whenever
+# CLOUDFLARE_TUNNEL_TOKEN is set in .env. Without a token the connector exits
+# cleanly.
 #
-# This override enforces the same remote hardening as the ngrok and Tailscale
-# overrides (database session approval, rate limiting, no public registration)
-# and adds a cloudflared connector. End users use a normal HTTPS URL and do not
-# need any VPN or Tailscale app. The app and PocketBase host ports stay bound
-# to loopback only.
-#
-# Before first start:
-#   1. In Cloudflare Zero Trust -> Networks -> Tunnels, create a cloudflared
-#      tunnel and add a Public Hostname whose service points at
-#      http://app:8080 (for example atlas.example.com).
-#   2. Set CLOUDFLARE_TUNNEL_TOKEN in .env to the tunnel token.
-#   3. Start with `make docker-up-cloudflare` (removes orphaned tailscale/ngrok
-#      containers) and approve new login sessions in PocketBase as usual.
+# This override pins remote-hardening values when started through
+# `make docker-up-cloudflare` or `make docker-up` with a token set.
 services:
   app:
     environment:
@@ -29,16 +16,3 @@ services:
       DISABLE_BROWSER_BLOCK: "false"
       DISABLE_ENCRYPTION: "false"
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
-
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    command: ["tunnel", "--no-autoupdate", "run"]
-    environment:
-      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    depends_on:
-      - app
-    restart: unless-stopped

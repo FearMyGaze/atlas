@@ -31,6 +31,7 @@ pub async fn upload_init(
         encrypted_name: String,
         encrypted_hash: String,
         encrypted_meta: String,
+        folder_id: Option<String>,
     }
 
     let req: Req = match read_json(&body) {
@@ -99,6 +100,24 @@ pub async fn upload_init(
         return i18n::write_error(&headers, StatusCode::BAD_REQUEST, "INVALID_REQUEST");
     }
 
+    let folder_id = req.folder_id.filter(|id| !id.trim().is_empty());
+    if let Some(folder_id) = folder_id.as_deref() {
+        if !crate::validation::is_safe_id(folder_id) {
+            return i18n::write_error(&headers, StatusCode::BAD_REQUEST, "INVALID_REQUEST");
+        }
+        match state.auth.get_folder(folder_id).await {
+            Ok(Some(folder)) if folder.user_id == user_id => {}
+            Ok(_) => return i18n::write_error(&headers, StatusCode::NOT_FOUND, "FOLDER_NOT_FOUND"),
+            Err(_) => {
+                return i18n::write_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "INTERNAL_ERROR",
+                )
+            }
+        }
+    }
+
     let upload_id = new_id();
     let now = Utc::now();
     let session = UploadSession {
@@ -111,6 +130,7 @@ pub async fn upload_init(
         encrypted_name: req.encrypted_name,
         encrypted_hash: req.encrypted_hash,
         encrypted_meta: req.encrypted_meta,
+        folder_id,
         created_at: now,
         expires_at: now + Duration::hours(24),
     };
@@ -259,7 +279,7 @@ pub async fn upload_complete(
     let file = File {
         id: file_id.clone(),
         user_id: user_id.clone(),
-        folder_id: None,
+        folder_id: session.folder_id.clone(),
         size: req.total_size,
         mime_type: req.mime_type.clone(),
         file_type: req.file_type.clone(),
@@ -336,6 +356,61 @@ pub async fn list_files(
         return i18n::write_error(&headers, StatusCode::NOT_FOUND, "NO_FILES");
     }
     write_json_value(StatusCode::OK, json!(files))
+}
+
+pub async fn file_move(
+    State(state): State<Arc<AppState>>,
+    AuthUser(user_id): AuthUser,
+    headers: HeaderMap,
+    Path(file_id): Path<String>,
+    body: RequestBody,
+) -> Response {
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Req {
+        folder_id: Option<String>,
+    }
+    let req: Req = match read_json(&body) {
+        Some(req) => req,
+        None => return i18n::write_error(&headers, StatusCode::BAD_REQUEST, "INVALID_REQUEST"),
+    };
+    let mut file = match state.auth.get_file(&user_id, &file_id).await {
+        Ok(Some(file)) => file,
+        Ok(None) => return i18n::write_error(&headers, StatusCode::NOT_FOUND, "FILE_NOT_FOUND"),
+        Err(_) => {
+            return i18n::write_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+            )
+        }
+    };
+    let folder_id = req.folder_id.filter(|id| !id.trim().is_empty());
+    if let Some(folder_id) = folder_id.as_deref() {
+        if !crate::validation::is_safe_id(folder_id) {
+            return i18n::write_error(&headers, StatusCode::BAD_REQUEST, "INVALID_REQUEST");
+        }
+        match state.auth.get_folder(folder_id).await {
+            Ok(Some(folder)) if folder.user_id == user_id => {}
+            Ok(_) => return i18n::write_error(&headers, StatusCode::NOT_FOUND, "FOLDER_NOT_FOUND"),
+            Err(_) => {
+                return i18n::write_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "INTERNAL_ERROR",
+                )
+            }
+        }
+    }
+    file.folder_id = folder_id;
+    if state.auth.update_file(&file).await.is_err() {
+        return i18n::write_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+        );
+    }
+    write_json_value(StatusCode::OK, json!(file))
 }
 
 pub async fn file_delete(

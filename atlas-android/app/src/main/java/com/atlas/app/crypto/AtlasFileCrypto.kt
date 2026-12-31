@@ -1,5 +1,9 @@
 package com.atlas.app.crypto
 
+import com.atlas.app.tr
+
+import com.atlas.app.R
+
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -8,22 +12,14 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
-import javax.crypto.Cipher
-import javax.crypto.Mac
-import javax.crypto.spec.IvParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
 /**
- * Atlas encrypted file formats.
- *
- * v2 (current):
+ * Atlas encrypted file format (v2 only):
  *   "ATLAS2\0\0" || version(2) || flags(0) || reserved(2) || salt(16) ||
  *   nonce_prefix(16) || plaintext_size(8 BE) || chunk_count(4 BE) ||
  *   reserved(8) || [1 MiB chunk ciphertext + 16-byte tag]...
  *
- * legacy:
- *   salt(16) || counter_start(8 BE) || meta_mac(32) || chunk_count(4 BE) ||
- *   chunk_macs(chunk_count * 32) || AES-256-CTR ciphertext
+ * Legacy AES-256-CTR + HMAC-SHA256 files are no longer supported.
  */
 object AtlasFileCrypto {
   val V2_MAGIC: ByteArray = byteArrayOf('A'.code.toByte(), 'T'.code.toByte(), 'L'.code.toByte(), 'A'.code.toByte(), 'S'.code.toByte(), '2'.code.toByte(), 0, 0)
@@ -33,15 +29,11 @@ object AtlasFileCrypto {
   const val TAG_LEN = 16
   const val SALT_LEN = 16
   const val NONCE_PREFIX_LEN = 16
-  const val LEGACY_CIPHER_CHUNK = 1 shl 20
-  const val LEGACY_HEADER_BASE = 60
-  const val LEGACY_MAC_LEN = 32
 
   private const val V2_SALT_START = 12
   private const val V2_NONCE_PREFIX_START = 28
   private const val V2_PLAINTEXT_SIZE_START = 44
   private const val V2_CHUNK_COUNT_START = 52
-  private const val MAX_LEGACY_CHUNKS = 1_000_000
   private val random = SecureRandom()
 
   data class V2Header(
@@ -95,12 +87,12 @@ object AtlasFileCrypto {
 
   fun fromHex(hex: String): ByteArray {
     val clean = hex.trim()
-    require(clean.length % 2 == 0) { "invalid hex length" }
+    require(clean.length % 2 == 0) { tr(R.string.atlas_invalid_hex_length_89e76796) }
     val out = ByteArray(clean.length / 2)
     for (i in out.indices) {
       val hi = Character.digit(clean[i * 2], 16)
       val lo = Character.digit(clean[i * 2 + 1], 16)
-      require(hi >= 0 && lo >= 0) { "invalid hex character" }
+      require(hi >= 0 && lo >= 0) { tr(R.string.atlas_invalid_hex_character_da311a38) }
       out[i] = ((hi shl 4) or lo).toByte()
     }
     return out
@@ -108,21 +100,21 @@ object AtlasFileCrypto {
 
   fun parseV2Header(header: ByteArray): V2Header {
     if (header.size < V2_HEADER_LEN) {
-      throw CorruptEncryptedFileException("Encrypted file header is too short")
+      throw CorruptEncryptedFileException(tr(R.string.atlas_encrypted_file_header_is_too_short_a731ecb1))
     }
-    if (!isV2Magic(header)) throw CorruptEncryptedFileException("Invalid Atlas v2 magic")
+    if (!isV2Magic(header)) throw CorruptEncryptedFileException(tr(R.string.atlas_invalid_atlas_v2_magic_fd6e1682))
     if ((header[8].toInt() and 0xff) != V2_VERSION) {
-      throw CorruptEncryptedFileException("Unsupported encryption version")
+      throw CorruptEncryptedFileException(tr(R.string.atlas_unsupported_encryption_version_f629b33e))
     }
-    if (header[9].toInt() != 0) throw CorruptEncryptedFileException("Unsupported v2 flags")
+    if (header[9].toInt() != 0) throw CorruptEncryptedFileException(tr(R.string.atlas_unsupported_v2_flags_1b324781))
     val salt = header.copyOfRange(V2_SALT_START, V2_SALT_START + SALT_LEN)
     val noncePrefix = header.copyOfRange(V2_NONCE_PREFIX_START, V2_NONCE_PREFIX_START + NONCE_PREFIX_LEN)
     val plaintextSize = ByteBuffer.wrap(header, V2_PLAINTEXT_SIZE_START, 8).long
     val chunkCountU = ByteBuffer.wrap(header, V2_CHUNK_COUNT_START, 4).int.toLong() and 0xffffffffL
-    if (plaintextSize < 0) throw CorruptEncryptedFileException("Invalid plaintext size")
+    if (plaintextSize < 0) throw CorruptEncryptedFileException(tr(R.string.atlas_invalid_plaintext_size_09b11b2c))
     val expectedChunks = chunkCountForPlaintext(plaintextSize).toLong()
     if (chunkCountU < 1 || chunkCountU != expectedChunks || chunkCountU > Int.MAX_VALUE) {
-      throw CorruptEncryptedFileException("Chunk count does not match plaintext size")
+      throw CorruptEncryptedFileException(tr(R.string.atlas_chunk_count_does_not_match_plaintext_siz_93073722))
     }
     return V2Header(salt, noncePrefix, plaintextSize, chunkCountU.toInt(), header.copyOf(V2_HEADER_LEN))
   }
@@ -164,13 +156,13 @@ object AtlasFileCrypto {
 
   internal fun chunkPlainLen(plaintextSize: Long, chunkCount: Int, chunkIndex: Int): Int {
     if (chunkCount <= 0 || chunkIndex !in 0 until chunkCount) {
-      throw CorruptEncryptedFileException("Invalid chunk index $chunkIndex")
+      throw CorruptEncryptedFileException(tr(R.string.atlas_invalid_chunk_index_0_890b4b42, chunkIndex))
     }
     if (chunkIndex == chunkCount - 1) {
       val prefix = (chunkCount - 1).toLong() * CHUNK_SIZE.toLong()
-      if (prefix > plaintextSize) throw CorruptEncryptedFileException("Invalid plaintext size for chunk count")
+      if (prefix > plaintextSize) throw CorruptEncryptedFileException(tr(R.string.atlas_invalid_plaintext_size_for_chunk_count_4c95c624))
       val len = plaintextSize - prefix
-      if (len > CHUNK_SIZE) throw CorruptEncryptedFileException("Invalid final chunk size")
+      if (len > CHUNK_SIZE) throw CorruptEncryptedFileException(tr(R.string.atlas_invalid_final_chunk_size_0237e1aa))
       return len.toInt()
     }
     return CHUNK_SIZE
@@ -191,7 +183,7 @@ object AtlasFileCrypto {
   ): V2Header {
     require(salt.size == SALT_LEN) { "salt must be $SALT_LEN bytes" }
     require(noncePrefix.size == NONCE_PREFIX_LEN) { "nonce prefix must be $NONCE_PREFIX_LEN bytes" }
-    if (plaintextSize < 0) throw AtlasCryptoException("Invalid plaintext size")
+    if (plaintextSize < 0) throw AtlasCryptoException(tr(R.string.atlas_invalid_plaintext_size_09b11b2c))
 
     val chunkCount = chunkCountForPlaintext(plaintextSize)
     val header = ByteArray(V2_HEADER_LEN)
@@ -221,7 +213,7 @@ object AtlasFileCrypto {
         dest.write(sealed)
       }
       if (source.read() != -1) {
-        throw AtlasCryptoException("Source data is larger than declared plaintext size")
+        throw AtlasCryptoException(tr(R.string.atlas_source_data_is_larger_than_declared_plai_09455824))
       }
       dest.flush()
     } finally {
@@ -262,14 +254,14 @@ object AtlasFileCrypto {
           v2Aad(headerBytes, i),
         )
         if (plain.size != plainLen) {
-          throw CorruptEncryptedFileException("Chunk $i: unexpected plaintext size")
+          throw CorruptEncryptedFileException(tr(R.string.atlas_chunk_0_unexpected_plaintext_size_8f85fbe6, i))
         }
         dest.write(plain)
         written += plain.size
         onProgress?.invoke(written)
       }
       if (source.read() != -1) {
-        throw CorruptEncryptedFileException("Trailing encrypted data")
+        throw CorruptEncryptedFileException(tr(R.string.atlas_trailing_encrypted_data_b17b3ec0))
       }
       dest.flush()
     } finally {
@@ -277,71 +269,9 @@ object AtlasFileCrypto {
       aeadKey.fill(0)
     }
     if (written != header.plaintextSize) {
-      throw CorruptEncryptedFileException("Plaintext size mismatch")
+      throw CorruptEncryptedFileException(tr(R.string.atlas_plaintext_size_mismatch_55b7453a))
     }
     return written
-  }
-
-  /**
-   * Decrypts a complete legacy AES-256-CTR + HMAC-SHA256 stream. The ciphertext
-   * header carries the chunk count and per-chunk MACs. Each chunk is verified
-   * before decryption; the meta MAC is verified before returning successfully.
-   */
-  fun decryptLegacyStream(
-    source: InputStream,
-    dest: OutputStream,
-    passphrase: String,
-    expectedSaltHex: String? = null,
-    onProgress: ((Long) -> Unit)? = null,
-  ): Long {
-    val base = ByteArray(LEGACY_HEADER_BASE)
-    readFully(source, base)
-    val salt = base.copyOfRange(0, 16)
-    validateSalt(salt, expectedSaltHex)
-    val counterStart = ByteBuffer.wrap(base, 16, 8).long
-    val metaMac = base.copyOfRange(24, 56)
-    val chunkCountU = ByteBuffer.wrap(base, 56, 4).int.toLong() and 0xffffffffL
-    if (chunkCountU < 1 || chunkCountU > MAX_LEGACY_CHUNKS) {
-      throw CorruptEncryptedFileException("Invalid legacy chunk count")
-    }
-    val chunkCount = chunkCountU.toInt()
-    val chunkMacs = Array(chunkCount) { ByteArray(LEGACY_MAC_LEN) }
-    for (i in 0 until chunkCount) readFully(source, chunkMacs[i])
-
-    val fullKey = Argon2.deriveKey(passphrase, salt)
-    val ctKey = fullKey.copyOfRange(0, 32)
-    val hmacKey = fullKey.copyOfRange(32, 64)
-    var total = 0L
-    try {
-      for (i in 0 until chunkCount) {
-        val maxLen = LEGACY_CIPHER_CHUNK
-        val chunkBuf = ByteArray(maxLen)
-        val n = if (i < chunkCount - 1) {
-          readFully(source, chunkBuf)
-          maxLen
-        } else {
-          val read = readUpTo(source, chunkBuf)
-          if (source.read() != -1) throw CorruptEncryptedFileException("Trailing legacy ciphertext data")
-          read
-        }
-        if (i < chunkCount - 1 && n != maxLen) {
-          throw CorruptEncryptedFileException("Chunk $i: truncated legacy ciphertext")
-        }
-        val chunkCt = if (n == maxLen) chunkBuf else chunkBuf.copyOf(n)
-        verifyChunkMac(hmacKey, i, chunkCt, chunkMacs[i])
-        val plain = decryptLegacyChunk(chunkCt, ctKey, counterStart, i)
-        dest.write(plain)
-        total += plain.size
-        onProgress?.invoke(total)
-      }
-      verifyMetaMac(hmacKey, chunkMacs, metaMac)
-      dest.flush()
-    } finally {
-      fullKey.fill(0)
-      ctKey.fill(0)
-      hmacKey.fill(0)
-    }
-    return total
   }
 
   internal fun v2ChunkOffset(chunkIndex: Int): Long =
@@ -366,7 +296,7 @@ object AtlasFileCrypto {
   ): ByteArray {
     val plainLen = chunkPlainLen(header.plaintextSize, header.chunkCount, chunkIndex)
     if (sealed.size != plainLen + TAG_LEN) {
-      throw CorruptEncryptedFileException("Chunk $chunkIndex: unexpected ciphertext size")
+      throw CorruptEncryptedFileException(tr(R.string.atlas_chunk_0_unexpected_ciphertext_size_933a25a7, chunkIndex))
     }
     val plain = XChaCha20Poly1305.open(
       aeadKey,
@@ -375,18 +305,9 @@ object AtlasFileCrypto {
       v2Aad(headerBytes, chunkIndex),
     )
     if (plain.size != plainLen) {
-      throw CorruptEncryptedFileException("Chunk $chunkIndex: unexpected plaintext size")
+      throw CorruptEncryptedFileException(tr(R.string.atlas_chunk_0_unexpected_plaintext_size_8f85fbe6, chunkIndex))
     }
     return plain
-  }
-
-  internal fun verifyLegacyChunkMac(
-    hmacKey: ByteArray,
-    chunkIndex: Int,
-    ciphertext: ByteArray,
-    expected: ByteArray,
-  ) {
-    verifyChunkMac(hmacKey, chunkIndex, ciphertext, expected)
   }
 
   internal fun validateSalt(actual: ByteArray, expectedSaltHex: String?) {
@@ -394,70 +315,25 @@ object AtlasFileCrypto {
     val expected = try {
       fromHex(expectedSaltHex)
     } catch (_: Exception) {
-      throw CorruptEncryptedFileException("Invalid salt metadata")
+      throw CorruptEncryptedFileException(tr(R.string.atlas_invalid_salt_metadata_f5769882))
     }
     if (!MessageDigest.isEqual(actual, expected)) {
-      throw CorruptEncryptedFileException("Salt mismatch: file metadata does not match encrypted header")
+      throw CorruptEncryptedFileException(tr(R.string.atlas_salt_mismatch_file_metadata_does_not_mat_2d9c6d8c))
     }
-  }
-
-  private fun computeChunkMac(hmacKey: ByteArray, index: Int, ciphertext: ByteArray): ByteArray {
-    val mac = Mac.getInstance("HmacSHA256")
-    mac.init(SecretKeySpec(hmacKey, "HmacSHA256"))
-    // Legacy chunk index is a 4-byte little-endian integer.
-    mac.update(
-      byteArrayOf(
-        (index and 0xff).toByte(),
-        ((index ushr 8) and 0xff).toByte(),
-        ((index ushr 16) and 0xff).toByte(),
-        ((index ushr 24) and 0xff).toByte(),
-      ),
-    )
-    mac.update(ciphertext)
-    return mac.doFinal()
-  }
-
-  private fun verifyChunkMac(hmacKey: ByteArray, index: Int, ciphertext: ByteArray, expected: ByteArray) {
-    val actual = computeChunkMac(hmacKey, index, ciphertext)
-    if (!MessageDigest.isEqual(actual, expected)) {
-      throw CorruptEncryptedFileException("Chunk $index: integrity check failed")
-    }
-  }
-
-  private fun verifyMetaMac(hmacKey: ByteArray, chunkMacs: Array<ByteArray>, expected: ByteArray) {
-    val mac = Mac.getInstance("HmacSHA256")
-    mac.init(SecretKeySpec(hmacKey, "HmacSHA256"))
-    mac.update("meta".toByteArray(Charsets.US_ASCII))
-    for (cm in chunkMacs) mac.update(cm)
-    val actual = mac.doFinal()
-    if (!MessageDigest.isEqual(actual, expected)) {
-      throw CorruptEncryptedFileException("Meta MAC: integrity check failed")
-    }
-  }
-
-  internal fun decryptLegacyChunk(ciphertext: ByteArray, ctKey: ByteArray, counterStart: Long, chunkIndex: Int): ByteArray {
-    if (ciphertext.isEmpty()) return ByteArray(0)
-    val blockOffset = chunkIndex.toLong() * (LEGACY_CIPHER_CHUNK / 16).toLong()
-    val blockStart = counterStart + blockOffset
-    val iv = ByteArray(16)
-    ByteBuffer.wrap(iv, 8, 8).putLong(blockStart)
-    val cipher = Cipher.getInstance("AES/CTR/NoPadding")
-    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(ctKey, "AES"), IvParameterSpec(iv))
-    return cipher.doFinal(ciphertext)
   }
 
   /**
-   * Inspects a stream and decrypts v2 or legacy encrypted data, or copies it
-   * unchanged when it is not encrypted. When [legacyAllowed] is false, a
-   * non-v2 stream is treated as plaintext (used for public share streams where
-   * the server does not expose a salt metadata record).
+   * Inspects a stream and decrypts Atlas v2 encrypted data, or copies it
+   * unchanged when it is plaintext. When [expectedSaltHex] is present, a
+   * non-v2 stream is rejected because legacy encrypted files are no longer
+   * supported; public shares without salt metadata treat non-v2 streams as
+   * ordinary unencrypted files.
    */
   fun decryptOrCopyStream(
     source: InputStream,
     dest: OutputStream,
     passphrase: String?,
     expectedSaltHex: String? = null,
-    legacyAllowed: Boolean = !expectedSaltHex.isNullOrBlank(),
     onProgress: ((Long) -> Unit)? = null,
   ): Long {
     val buffered = BufferedInputStream(source, 64 * 1024)
@@ -474,9 +350,8 @@ object AtlasFileCrypto {
       val pass = requirePassphrase(passphrase)
       return decryptV2Stream(buffered, dest, pass, expectedSaltHex, onProgress)
     }
-    if (legacyAllowed) {
-      val pass = requirePassphrase(passphrase)
-      return decryptLegacyStream(buffered, dest, pass, expectedSaltHex, onProgress)
+    if (!expectedSaltHex.isNullOrBlank()) {
+      throw CorruptEncryptedFileException(tr(R.string.atlas_unsupported_encrypted_file_format_only_a_ffa49956))
     }
     return copyPlain(buffered, dest, onProgress)
   }
@@ -502,15 +377,14 @@ object AtlasFileCrypto {
     return total
   }
 
-  /** Decrypts a byte array that may contain v2, legacy, or plaintext bytes. */
+  /** Decrypts a byte array that may contain Atlas v2 or plaintext bytes. */
   fun decryptOrCopyBytes(
     data: ByteArray,
     passphrase: String?,
     expectedSaltHex: String? = null,
-    legacyAllowed: Boolean = !expectedSaltHex.isNullOrBlank(),
   ): ByteArray {
     val out = ByteArrayOutputStream()
-    decryptOrCopyStream(ByteArrayInputStream(data), out, passphrase, expectedSaltHex, legacyAllowed)
+    decryptOrCopyStream(ByteArrayInputStream(data), out, passphrase, expectedSaltHex)
     return out.toByteArray()
   }
 
@@ -520,17 +394,11 @@ object AtlasFileCrypto {
     return out.toByteArray()
   }
 
-  fun decryptLegacyBytes(data: ByteArray, passphrase: String, expectedSaltHex: String? = null): ByteArray {
-    val out = ByteArrayOutputStream()
-    decryptLegacyStream(ByteArrayInputStream(data), out, passphrase, expectedSaltHex)
-    return out.toByteArray()
-  }
-
   private fun readFully(input: InputStream, buf: ByteArray) {
     var offset = 0
     while (offset < buf.size) {
       val n = input.read(buf, offset, buf.size - offset)
-      if (n < 0) throw CorruptEncryptedFileException("Unexpected end of encrypted file")
+      if (n < 0) throw CorruptEncryptedFileException(tr(R.string.atlas_unexpected_end_of_encrypted_file_ec9a1af4))
       offset += n
     }
   }

@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use crate::config::Config;
 use crate::types::{
-    DownloadRequest, File, FileKey, Folder, Permission, ProcessingJob, Quota, Session, Share, Vault,
+    DownloadRequest, File, FileKey, Folder, Notification, Permission, ProcessingJob, Quota,
+    Session, Share, Vault,
 };
 use crate::validation::{is_safe_id, is_valid_share_token};
 
@@ -1000,10 +1001,106 @@ impl AuthClient {
             .await
     }
 
+    pub async fn get_download_request(&self, request_id: &str) -> Result<Option<DownloadRequest>> {
+        if !is_safe_id(request_id) {
+            return Ok(None);
+        }
+        let resp = self
+            .request(
+                Method::GET,
+                &format!("/api/collections/download_requests/records/{}", request_id),
+                None,
+            )
+            .await?;
+        let status = resp.status().as_u16();
+        if status == 404 {
+            return Ok(None);
+        }
+        if status != 200 {
+            bail!("get download request failed");
+        }
+        Ok(Some(resp.json::<DownloadRequest>().await?))
+    }
+
     pub async fn list_download_requests(&self, user_id: &str) -> Result<Vec<DownloadRequest>> {
         let filter = format!("(user_id='{}')", escape_filter(user_id));
         self.list_records("download_requests", &filter, "-created_at")
             .await
+    }
+
+    /// Lists URL download requests for a specific user matching an exact URL.
+    pub async fn find_download_requests_for_url(
+        &self,
+        user_id: &str,
+        url: &str,
+    ) -> Result<Vec<DownloadRequest>> {
+        let filter = format!(
+            "(user_id='{}' && url='{}')",
+            escape_filter(user_id),
+            escape_filter(url)
+        );
+        let resp = self
+            .request_query(
+                Method::GET,
+                "/api/collections/download_requests/records",
+                &[
+                    ("filter", filter.as_str()),
+                    ("sort", "-created_at"),
+                    ("perPage", "500"),
+                ],
+                None,
+            )
+            .await?;
+        if resp.status().as_u16() != 200 {
+            bail!("list download requests failed");
+        }
+        let result: ItemsResponse<DownloadRequest> = resp.json().await?;
+        Ok(result.items)
+    }
+
+    // --- Encrypted notification history ---
+
+    pub async fn create_notification(&self, notification: &Notification) -> Result<()> {
+        self.create_record("notifications", notification).await
+    }
+
+    pub async fn list_notifications(&self, user_id: &str) -> Result<Vec<Notification>> {
+        let filter = format!("(user_id='{}')", escape_filter(user_id));
+        self.list_records("notifications", &filter, "-created_at")
+            .await
+    }
+
+    pub async fn get_notification(
+        &self,
+        user_id: &str,
+        notification_id: &str,
+    ) -> Result<Option<Notification>> {
+        if !is_safe_id(notification_id) {
+            return Ok(None);
+        }
+        let resp = self
+            .request(
+                Method::GET,
+                &format!("/api/collections/notifications/records/{notification_id}"),
+                None,
+            )
+            .await?;
+        let status = resp.status().as_u16();
+        if status == 404 {
+            return Ok(None);
+        }
+        if status != 200 {
+            bail!("get notification failed");
+        }
+        let notification: Notification = resp.json().await?;
+        if notification.user_id != user_id {
+            return Ok(None);
+        }
+        Ok(Some(notification))
+    }
+
+    pub async fn delete_notification_record(&self, notification_id: &str) -> Result<()> {
+        self.delete_record("notifications", notification_id).await
     }
 
     // --- Encrypted key vault ---
@@ -1095,6 +1192,7 @@ impl AuthClient {
             ("quotas", format!("user_id='{}'", user)),
             ("processing_jobs", format!("user_id='{}'", user)),
             ("download_requests", format!("user_id='{}'", user)),
+            ("notifications", format!("user_id='{}'", user)),
             (
                 "permissions",
                 format!("user_id='{}' || granted_by='{}'", user, user),
@@ -1495,6 +1593,20 @@ fn required_collections() -> Vec<(&'static str, Value)> {
                 {"name": "error_message", "type": "text", "required": false},
                 {"name": "file_id", "type": "text", "required": false},
                 {"name": "file_name", "type": "text", "required": false},
+                {"name": "salt", "type": "text", "required": false},
+                {"name": "mime_type", "type": "text", "required": false},
+                {"name": "file_type", "type": "text", "required": false},
+                {"name": "size", "type": "number", "required": false},
+                {"name": "created_at", "type": "date", "required": true}
+            ]),
+        ),
+        (
+            "notifications",
+            json!([
+                {"name": "user_id", "type": "text", "required": true},
+                {"name": "ciphertext", "type": "text", "required": true},
+                {"name": "nonce", "type": "text", "required": true},
+                {"name": "key_id", "type": "text", "required": true},
                 {"name": "created_at", "type": "date", "required": true}
             ]),
         ),

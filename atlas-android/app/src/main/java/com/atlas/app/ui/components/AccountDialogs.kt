@@ -1,5 +1,9 @@
 package com.atlas.app.ui.components
 
+import com.atlas.app.R
+
+import com.atlas.app.tr
+
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,45 +45,36 @@ fun ChangePasswordDialog(
 
   AlertDialog(
     onDismissRequest = { if (!busy) onDismiss() },
-    title = { Text("Change password") },
+    title = { Text(tr(R.string.atlas_change_password_8c684290)) },
     text = {
       Column {
         Text(
-          "Used to sign in to Atlas. Changing it signs out your other devices. Your vault passphrase and file encryption keys are not affected.",
+          tr(R.string.atlas_used_to_sign_in_to_atlas_changing_it_sig_e3fd2c4f),
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
+        PasswordField(
           value = current,
           onValueChange = { current = it; error = null },
-          label = { Text("Current password") },
-          singleLine = true,
+          label = tr(R.string.atlas_current_password_19dff4da),
           enabled = !busy,
-          visualTransformation = PasswordVisualTransformation(),
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
           modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
+        PasswordField(
           value = next,
           onValueChange = { next = it; error = null },
-          label = { Text("New password (8-72 chars)") },
-          singleLine = true,
+          label = tr(R.string.atlas_new_password_8_72_chars_90fc1a5e),
           enabled = !busy,
-          visualTransformation = PasswordVisualTransformation(),
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
           modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
+        PasswordField(
           value = confirm,
           onValueChange = { confirm = it; error = null },
-          label = { Text("Confirm new password") },
-          singleLine = true,
+          label = tr(R.string.atlas_confirm_new_password_f85039fd),
           enabled = !busy,
-          visualTransformation = PasswordVisualTransformation(),
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
           modifier = Modifier.fillMaxWidth(),
         )
         error?.let {
@@ -97,14 +92,14 @@ fun ChangePasswordDialog(
             PasswordPolicy.validateChange(current, next)
             null
           } catch (e: IllegalArgumentException) {
-            e.message ?: "Invalid password"
+            e.message ?: tr(R.string.atlas_invalid_password_97ff6884)
           }
           when {
             validationError != null -> {
               error = validationError
             }
             next != confirm -> {
-              error = "New passwords do not match"
+              error = tr(R.string.atlas_new_passwords_do_not_match_e9808792)
             }
             else -> {
               busy = true
@@ -116,7 +111,7 @@ fun ChangePasswordDialog(
                   current = ""
                   next = ""
                   confirm = ""
-                  vm.toast("Password changed. Other devices were signed out.")
+                  vm.toast(tr(R.string.atlas_password_changed_other_devices_were_sign_ad0fbcd1))
                   vm.loadSessions()
                   onDismiss()
                 } catch (e: Throwable) {
@@ -128,10 +123,10 @@ fun ChangePasswordDialog(
             }
           }
         },
-      ) { Text(if (busy) "Changing…" else "Change password") }
+      ) { Text(if (busy) tr(R.string.atlas_changing_a6eb2aeb) else tr(R.string.atlas_change_password_8c684290)) }
     },
     dismissButton = {
-      TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
+      TextButton(onClick = onDismiss, enabled = !busy) { Text(tr(R.string.atlas_cancel_77dfd213)) }
     },
   )
 }

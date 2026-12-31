@@ -85,32 +85,6 @@ class SeekableAtlasFileTest {
   }
 
   @Test
-  fun randomAccessReadsLegacyFixtureAcrossChunks() {
-    val meta = resourceJson("go_encrypted.json")
-    val encrypted = resourceBytes("go_encrypted.bin")
-    val expected = expectedPlain(meta)
-    val file = SeekableAtlasFile.open(
-      fetcher = bytesFetcher(encrypted),
-      passphrase = meta.get("passphrase").asString,
-      expectedSaltHex = meta.get("salt").asString,
-      legacyAllowed = true,
-    )
-    try {
-      assertEquals(meta.get("plaintext_size").asLong, file.plaintextSize)
-      val crossStart = AtlasFileCrypto.CHUNK_SIZE - 40
-      assertArrayEquals(
-        expected.copyOfRange(crossStart, crossStart + 200),
-        readAt(file, crossStart.toLong(), 200),
-      )
-      assertArrayEquals(expected.copyOfRange(0, 64), readAt(file, 0, 64))
-      val tailStart = expected.size - 333
-      assertArrayEquals(expected.copyOfRange(tailStart, expected.size), readAt(file, tailStart.toLong(), 333))
-    } finally {
-      file.close()
-    }
-  }
-
-  @Test
   fun seeksDirectlyToThirdChunkWithoutFetchingMiddleChunk() {
     val size = 2 * AtlasFileCrypto.CHUNK_SIZE + 500
     val plain = ByteArray(size) { i -> ((i * 17 + 3) % 251).toByte() }
@@ -160,7 +134,6 @@ class SeekableAtlasFileTest {
     val file = SeekableAtlasFile.open(
       fetcher = bytesFetcher(data, requested),
       passphrase = null,
-      legacyAllowed = false,
       plaintextSizeHint = data.size.toLong(),
     )
     try {

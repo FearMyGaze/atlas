@@ -12,6 +12,10 @@
 			{ "name": "error_message", "type": "text", "required": false },
 			{ "name": "file_id", "type": "text", "required": false },
 			{ "name": "file_name", "type": "text", "required": false },
+			{ "name": "salt", "type": "text", "required": false },
+			{ "name": "mime_type", "type": "text", "required": false },
+			{ "name": "file_type", "type": "text", "required": false },
+			{ "name": "size", "type": "number", "required": false },
 			{ "name": "created_at", "type": "date", "required": true }
 		],
 		"indexes": [

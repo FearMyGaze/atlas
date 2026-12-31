@@ -1,5 +1,9 @@
 package com.atlas.app.crypto
 
+import com.atlas.app.tr
+
+import com.atlas.app.R
+
 import org.bouncycastle.crypto.modes.ChaCha20Poly1305
 import org.bouncycastle.crypto.params.AEADParameters
 import org.bouncycastle.crypto.params.KeyParameter
@@ -46,7 +50,7 @@ object XChaCha20Poly1305 {
       len += cipher.doFinal(out, len)
       out.copyOf(len)
     } catch (e: Exception) {
-      throw CorruptEncryptedFileException("Authentication failed: wrong passphrase or corrupted data")
+      throw CorruptEncryptedFileException(tr(R.string.atlas_authentication_failed_wrong_passphrase_o_24a6fb29))
     } finally {
       subkey.fill(0)
     }

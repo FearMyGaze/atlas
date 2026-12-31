@@ -1,14 +1,14 @@
 # Atlas — Agent Guide
 
 ## Project Overview
-Zero-knowledge encrypted file storage backend. Rust server (Axum + Tokio) + PocketBase (auth, metadata) + Tailscale/ngrok (networking). Server-side encrypted files use XChaCha20-Poly1305 chunked AEAD; legacy AES-256-CTR + HMAC-SHA256 files remain decryptable. Server never sees encryption keys.
+Zero-knowledge encrypted file storage backend. Rust server (Axum + Tokio) + PocketBase (auth, metadata) + Cloudflare Tunnel (networking). Server-side encrypted files use XChaCha20-Poly1305 chunked AEAD (Atlas v2) only; legacy AES-256-CTR + HMAC-SHA256 files are unsupported. Server never sees encryption keys.
 
 ## Stack
 - **Language**: Rust (edition 2021) with Axum + Tokio in `atlas-server/src/`
 - **Database**: PocketBase (separate Docker container, admin UI on :8090)
 - **Auth**: PocketBase token-based auth
 - **Storage**: Local encrypted filesystem
-- **Networking**: Cloudflare Tunnel named (`deploy/docker-compose.cloudflare.yml`, `make docker-up-cloudflare`) or quick (`deploy/docker-compose.cloudflare-quick.yml`, `make docker-up-cloudflare-quick`, no account, random restart-changing `trycloudflare.com` URL), Tailscale Docker userspace override (`deploy/docker-compose.tailscale.yml`, `make docker-up-tailscale`), or ngrok remote override (`deploy/docker-compose.remote.yml`), all with database session approval
+- **Networking**: Cloudflare Tunnel named (`cloudflared` service in `deploy/docker-compose.yml`, built from `deploy/cloudflared/`, plus hardening override `deploy/docker-compose.cloudflare.yml`; auto-starts whenever `CLOUDFLARE_TUNNEL_TOKEN` is set) with database session approval
 
 ## Code Structure
 ```
@@ -35,7 +35,7 @@ atlas-server/
       shares.rs             — share links (public access + protected management)
       vault.rs              — client-encrypted key vault + wrapped per-file keys
       admin.rs              — quota, cleanup, stats, access summary
-    crypto.rs               — Argon2id key derivation + XChaCha20-Poly1305 AEAD (v2) + legacy AES-256-CTR/HMAC decrypt
+    crypto.rs               — Argon2id key derivation + XChaCha20-Poly1305 AEAD (v2 only)
     storage.rs              — encrypted file I/O, chunked uploads, quota checks, file-type subdirs
     processor.rs            — async thumbnail jobs + integrity cron worker
     types.rs                — shared types + API error structures
@@ -46,14 +46,10 @@ atlas-server/tests/
   fixtures/                 — Go-generated encrypted fixture used by crypto unit tests
 atlas-server/migrations/          — PocketBase collection schemas (JSON/JS)
 deploy/
-  docker-compose.yml        — base local stack (loopback-bound ports)
-  docker-compose.remote.yml — ngrok + require approved sessions override
-  docker-compose.cloudflare.yml — Cloudflare named tunnel (token) + require approved sessions override
-  docker-compose.cloudflare-quick.yml — Cloudflare quick tunnel (random URL, no account) + require approved sessions override
-  docker-compose.tailscale.yml — Tailscale userspace sidecar + require approved sessions override
-  ngrok/traffic-policy.yml  — ngrok edge per-IP rate limit
+  docker-compose.yml        — base stack (loopback-bound ports) incl. cloudflared connector
+  cloudflared/              — wrapper image + entrypoint for token-gated cloudflared
+  docker-compose.cloudflare.yml — remote hardening override for Cloudflare deployments
   pocketbase/               — pinned PocketBase image + entrypoint
-  tailscale/serve.json      — Tailscale Serve HTTPS -> app:8080 config (${TS_CERT_DOMAIN})
 docs/
   API.md                    — HTTP API reference
   SECURITY.md               — access tracking, audit notes, operations checklist
@@ -63,10 +59,10 @@ docs/
 ## Key Architecture Decisions
 - **Chunked upload (Option A)**: chunks concatenated server-side → then processed
 - **Chunk size**: 10MB
-- **Streaming**: `Storage::open_file` / `Storage::open_thumbnail` return Tokio file handles; `handlers::download::serve_range` streams from disk with `Accept-Ranges`, 206 `Content-Range`, 416 handling, `Last-Modified`/`If-Modified-Since`, and HEAD support. Unencrypted files (no `salt`) get Range/206/`Content-Disposition: inline` for media playback. Encrypted files (has `salt`, including thumbnails) also served with Range support — chunked AEAD (v2) and legacy CTR files are seekable so the client can request byte ranges and decrypt only what it needs.
+- **Streaming**: `Storage::open_file` / `Storage::open_thumbnail` return Tokio file handles; `handlers::download::serve_range` streams from disk with `Accept-Ranges`, 206 `Content-Range`, 416 handling, `Last-Modified`/`If-Modified-Since`, and HEAD support. Unencrypted files (no `salt`) get Range/206/`Content-Disposition: inline` for media playback. Encrypted files (has `salt`, including thumbnails) also served with Range support — chunked AEAD v2 files are seekable so the client can request byte ranges and decrypt only what it needs.
 - **Disk layout**: All user data under `{DATA_PATH}/{userID}/` (`/data/{userID}/`) with file-type subdirs: `videos/`, `sounds/`, `images/`, `docs/`, `other/`, `thumb/`, `tmp/`. No more separate storage/segment/thumbnail roots.
-- **Encryption**: Argon2id (mem=32MiB, time=2, threads=4) derives 64 bytes. v2 uses the first 32 bytes as an XChaCha20-Poly1305 key; legacy uses bytes 0..32 AES-CTR key + 32..64 HMAC key.
-- **Download encryption**: `POST /downloads` accepts a URL + passphrase. Server downloads via yt-dlp, processes (thumbnail), then encrypts the main file with XChaCha20-Poly1305 chunked AEAD using a key derived from the passphrase + random salt via Argon2id. File format on disk: `magic "ATLAS2\0\0"(8) || version(1)=2 || flags(1)=0 || reserved(2) || salt(16) || nonce_prefix(16) || plaintext_size(8 BE) || chunk_count(4 BE) || reserved(8) || [1MiB chunk ciphertext+16 tag]...`. Chunk nonce = `nonce_prefix(16) || chunk_index(8 BE)`, AAD = `header(64) || chunk_index(8 BE)`. Salt stored hex in file record; client needs passphrase + salt to decrypt. No segmentation — each chunk is independently authenticated, so the single encrypted file supports Range requests for byte-range decryption. Legacy `salt(16)||counter_start(8)||meta_mac(32)||chunk_count(4)||chunk_macs||ciphertext` (AES-256-CTR + HMAC-SHA256) files remain decryptable by `Crypter::decrypt`; existing files are not rewritten.
+- **Encryption**: Argon2id (mem=32MiB, time=2, threads=4) derives 64 bytes; v2 uses the first 32 bytes as an XChaCha20-Poly1305 key. Only the v2 format is supported.
+- **Download encryption**: `POST /downloads` accepts a URL + passphrase. Server downloads via yt-dlp, processes (thumbnail), then encrypts the main file with XChaCha20-Poly1305 chunked AEAD using a key derived from the passphrase + random salt via Argon2id. File format on disk: `magic "ATLAS2\0\0"(8) || version(1)=2 || flags(1)=0 || reserved(2) || salt(16) || nonce_prefix(16) || plaintext_size(8 BE) || chunk_count(4 BE) || reserved(8) || [1MiB chunk ciphertext+16 tag]...`. Chunk nonce = `nonce_prefix(16) || chunk_index(8 BE)`, AAD = `header(64) || chunk_index(8 BE)`. Salt stored hex in file record; client needs passphrase + salt to decrypt. No segmentation — each chunk is independently authenticated, so the single encrypted file supports Range requests for byte-range decryption. Legacy AES-CTR/HMAC files are not decryptable by this server.
 - **Quota**: blocks uploads (413) and downloads (403) when exceeded
 - **Video**: ffmpeg `-c copy` (no re-encode). ffmpeg commands use `-y -nostdin` to prevent hanging in background tasks. No server-side segmentation — single seekable encrypted file supports Range requests.
 - **Thumbnails**: video=random frame, audio=cover art, image=100x100, docs=none — stored encrypted (client must decrypt locally)
@@ -133,6 +129,8 @@ docs/
 | 400 | URL_NOT_ALLOWED | Download URL scheme/host/target is disallowed |
 | 400 | WEAK_PASSPHRASE | Download passphrase shorter than 12 or longer than 128 chars |
 | 400 | DOWNLOAD_FAILED | yt-dlp download from URL failed or timed out |
+| 409 | URL_ALREADY_DOWNLOADED | Same user already has a successful download for this URL |
+| 409 | URL_DOWNLOAD_IN_PROGRESS | Same user already has a pending download for this URL |
 | 400 | REGISTRATION_FAILED | PocketBase rejected registration (e.g. duplicate email) |
 | 400 | FOLDER_NAME_REQUIRED | Folder name is required |
 | 400 | SESSION_ID_REQUIRED | Session id path param is required |
@@ -177,7 +175,7 @@ docs/
 
 ## Data Flow
 1. **Upload**: Client POSTs `/upload/init` → server checks quota, creates temp dir → client PUTs chunks as raw bytes → client POSTs `/upload/{id}/complete` → server concatenates, encrypts, stores, updates quota, enqueues processing job
-2. **Download**: GET `/files/{id}` → quota check → unencrypted files served via streaming Range handler (Range/206/inline); encrypted files served with Range support — chunked AEAD (v2) / legacy CTR are seekable so client can request byte ranges and decrypt only what it needs
+2. **Download**: GET `/files/{id}` → quota check → unencrypted files served via streaming Range handler (Range/206/inline); encrypted files served with Range support — chunked AEAD v2 is seekable so client can request byte ranges and decrypt only what it needs
 3. **Download-Encrypt**: POST `/downloads` → {url, passphrase, format} → generate random salt → yt-dlp download with `--remote-components ejs:github` (needs deno for JS challenge solving) → ffmpeg thumbnail → derive key from passphrase+salt via Argon2id → XChaCha20-Poly1305 chunked AEAD encrypt → store v2 `ATLAS2` header + sealed chunks → return file_id + salt + passphrase + file_name + encryption metadata (`encryption`, `encryption_version`)
 4. **Processing**: async Tokio task per file — thumbnails (all media)
 5. **Integrity**: weekly cron checks recently-active files' hashes
@@ -189,18 +187,9 @@ docs/
 # Start PocketBase + Rust app
 make docker-up
 
-# Start with Cloudflare quick tunnel (no account, random URL) + database session approval
-make docker-up-cloudflare-quick
-make cloudflare-url
-
-# Or start with Cloudflare named tunnel (CLOUDFLARE_TUNNEL_TOKEN in .env) + database session approval
+# Start with Cloudflare named tunnel (CLOUDFLARE_TUNNEL_TOKEN in .env) + database session approval
 make docker-up-cloudflare
-
-# Or start with Tailscale in Docker + database session approval
-make docker-up-tailscale
-
-# Or start with ngrok + database session approval
-make docker-up-remote
+# (make docker-up does the same automatically when CLOUDFLARE_TUNNEL_TOKEN is set)
 
 # Or run directly (needs PocketBase running, ffmpeg installed)
 cargo run
@@ -222,10 +211,7 @@ cargo build --release
 - **`atlas-server/Dockerfile`**: multi-stage. Builder stage uses `rust:1-alpine` (with build-base for native deps) and builds `/build/target/release/atlas`; final stage has Alpine + ffmpeg + deno (for yt-dlp JS challenges) + yt-dlp (pip-installed for latest version), copied as `/app/server`
 - **`atlas-server/Dockerfile.test`**: `rust:1-alpine`-based with build-base + yt-dlp. Runs `cargo test` via `make tests`
 - **`deploy/pocketbase/Dockerfile`**: builds PocketBase `0.22.57` from the official GitHub release zip with `checksums.txt` verification; `deploy/pocketbase/entrypoint.sh` repairs existing volume ownership (using only `CHOWN`/`SETUID`/`SETGID` capabilities), drops to non-root uid 1000 via `su-exec`, and creates/updates the admin from `PB_ADMIN_*`.
-- **`deploy/docker-compose.remote.yml`**: adds the `ngrok/ngrok:latest` agent forwarding to `app:8080` with `deploy/ngrok/traffic-policy.yml` and sets `REQUIRE_APPROVED_SESSIONS=true`, `DISABLE_RATE_LIMIT=false`, and `ALLOW_REGISTRATION` default `false`. Base compose remains local-oriented.
-- **`deploy/docker-compose.cloudflare.yml`**: adds a `cloudflare/cloudflared:latest` connector running the token-based named tunnel (`TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}`) and applies the same remote hardening without starting ngrok/Tailscale. Users need no extra app; public hostname is configured in Cloudflare Zero Trust and points at `http://app:8080`.
-- **`deploy/docker-compose.cloudflare-quick.yml`**: same hardening, but runs `cloudflared tunnel --no-autoupdate --url http://app:8080` for a no-account quick tunnel. URL is random and changes on container restart; `make cloudflare-url` greps it from `atlas-cloudflared-1` logs.
-- **`deploy/docker-compose.tailscale.yml`**: adds a `tailscale/tailscale:latest` sidecar using userspace networking (`TS_USERSPACE=true`, no `/dev/net/tun`, `cap_drop: ALL`), persistent `ts_data` volume, `TS_AUTH_ONCE=true`, and `TS_SERVE_CONFIG=/config/serve.json` (HTTPS for `${TS_CERT_DOMAIN}` -> `http://app:8080`). Applies the same remote hardening as the ngrok override without starting ngrok.
+- **`deploy/cloudflared/` + base `deploy/docker-compose.yml`**: the base stack includes a `cloudflared` service wrapping the official binary; it exits cleanly without restart-looping when `CLOUDFLARE_TUNNEL_TOKEN` is empty, and starts the token-based named tunnel when set. `deploy/docker-compose.cloudflare.yml` pins remote-hardening env vars for `make docker-up-cloudflare` / `make docker-up`. Users need no extra app; public hostname is configured in Cloudflare Zero Trust and points at `http://app:8080`.
 - **PocketBase pin**: why 0.22.57: it backports GHSA-84vh-m24q-wjjx (fixed upstream in 0.22.48) and other DoS/security fixes while staying on the 0.22 schema/API line the app targets. The muchobien Docker image stops at 0.22.32, so the project builds the official binary itself.
 
 ## PocketBase Setup
@@ -268,7 +254,7 @@ Admin UI at `http://localhost:8090/_/`. Use `atlas-server/migrations/001_collect
 - Share hardening: only owners can create/revoke shares; token format is validated before PocketBase filter lookups; expiry defaults to 7 days, max 30 days, invalid expiry fails closed; folder shares verify the folder owner matches the share owner.
 - `Content-Disposition` filenames are sanitized and RFC 5987 encoded.
 - Session approval: when `REQUIRE_APPROVED_SESSIONS=true`, `AuthUser` checks the PocketBase `sessions` record `approved` flag after token/session ownership validation and verifies the session token hash matches the presented JWT (token refresh rebinds the hash) and rejects unapproved sessions with `403 SESSION_NOT_APPROVED`. New sessions are created with `approved=false`; pending sessions per user are capped at 10. For local testing, `AUTO_APPROVE_SESSIONS=true` creates sessions with `approved=true` and treats existing pending sessions as approved (never enable in remote/production). Admins approve via PocketBase UI or `POST /admin/sessions/{id}/approve` (admin token); `GET /admin/sessions` lists sessions and `DELETE /admin/sessions/{id}` revokes. The `approved` bool field is auto-added to the `sessions` collection on startup and in `atlas-server/migrations/002_sessions.json`.
-- Remote access: Cloudflare overrides terminate TLS at Cloudflare and tunnel to `app:8080` (named requires `CLOUDFLARE_TUNNEL_TOKEN`, public hostname service `http://app:8080`; quick uses no token and gives a random restart-changing `trycloudflare.com` URL); ngrok override terminates TLS and forwards to `app:8080`; Tailscale override terminates HTTPS via Tailscale Serve (MagicDNS + HTTPS Certificates required) and proxies to `app:8080`. Do not expose PocketBase (`8090`) or bypass session approval, and do not combine Tailscale Serve with Funnel. `NGROK_AUTHTOKEN`, `CLOUDFLARE_TUNNEL_TOKEN`, and `TS_AUTH_KEY` must be set in `.env` as needed and never committed. All remote overrides force `REQUIRE_APPROVED_SESSIONS=true`, `AUTO_APPROVE_SESSIONS=false`, `DISABLE_RATE_LIMIT=false`, `DISABLE_ENCRYPTION=false`, and default `ALLOW_REGISTRATION=false`; ngrok also applies `deploy/ngrok/traffic-policy.yml`. Startup refuses default/weak/empty PocketBase admin credentials when `REQUIRE_APPROVED_SESSIONS=true`.
+- Remote access: Cloudflare Tunnel terminates TLS at Cloudflare and tunnels to `app:8080` (requires `CLOUDFLARE_TUNNEL_TOKEN`, public hostname service `http://app:8080`). Do not expose PocketBase (`8090`) or bypass session approval. `CLOUDFLARE_TUNNEL_TOKEN` must be set in `.env` and never committed. Base Compose defaults to `REQUIRE_APPROVED_SESSIONS=true`, `AUTO_APPROVE_SESSIONS=false`, `DISABLE_RATE_LIMIT=false`, `DISABLE_ENCRYPTION=false`, and `ALLOW_REGISTRATION=false`; the Cloudflare override pins the same hardening values. Startup refuses default/weak/empty PocketBase admin credentials when `REQUIRE_APPROVED_SESSIONS=true`.
 - Container/deployment hardening: published Compose ports bind to `127.0.0.1` only; app runs as non-root uid 1000 with read-only rootfs, `no-new-privileges`, and `cap_drop: ALL`; PocketBase image is built from the official 0.22.57 release with checksum verification (`deploy/pocketbase/Dockerfile`) and its server runs as non-root uid 1000 after volume ownership repair (minimum `CHOWN`/`SETUID`/`SETGID` entrypoint capabilities).
 - Timeout settings: values loaded into `Config` from `READ_TIMEOUT`, `WRITE_TIMEOUT`, `IDLE_TIMEOUT`, `READ_HEADER_TIMEOUT`, `DOWNLOAD_TIMEOUT_SECONDS`.
 - Path traversal: all userID/fileID/share token values validated before filesystem/PocketBase use.
@@ -287,13 +273,7 @@ Admin UI at `http://localhost:8090/_/`. Use `atlas-server/migrations/001_collect
 - Empty list responses return 404 with a specific error code (NO_FILES, NO_FOLDERS, NO_SHARED_FOLDERS, NO_SESSIONS, NO_DOWNLOAD_REQUESTS) rather than 200 with `[]`
 - Preserve API/error/crypto parity with `API.md` and see `RUST_MIGRATION_AGENT.md` for migration invariants
 
-## Tailscale Notes
-- Remote override: `make docker-up-tailscale` (Tailscale runs as a Docker sidecar in userspace networking mode, usable on macOS/OrbStack without `/dev/net/tun`)
-- Enable MagicDNS and HTTPS Certificates in the Tailscale admin console; clients use `https://atlas.<tailnet>.ts.net` (configurable via `TS_HOSTNAME`)
-- App-level users authenticate via PocketBase (unlimited); approve sessions in PocketBase as in ngrok remote mode
-- Tailscale serves as a tailnet-private tunnel; no public port exposure needed and no per-GB traffic fees on the free personal plan
-
-## ngrok / Session Approval Notes
-- Remote overrides: `make docker-up-cloudflare-quick`, `make docker-up-cloudflare`, `make docker-up-tailscale`, or `make docker-up-remote` (ngrok); all use `--remove-orphans` so only one ingress runs at a time
+## Session Approval Notes
+- Remote access: `make docker-up-cloudflare` (or `make docker-up` when `CLOUDFLARE_TUNNEL_TOKEN` is set); both use `--remove-orphans`
 - New sessions are stored in PocketBase `sessions` with `approved=false`; protected routes return `403 SESSION_NOT_APPROVED` until an admin approves via PocketBase UI or `POST /admin/sessions/{id}/approve`
-- `REQUIRE_APPROVED_SESSIONS=false` (default local mode) disables the approval check; true in the remote override
+- `REQUIRE_APPROVED_SESSIONS=false` disables the approval check (explicit local-only dev override); base/Cloudflare defaults are true

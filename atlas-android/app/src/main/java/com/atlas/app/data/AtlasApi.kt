@@ -1,5 +1,10 @@
 package com.atlas.app.data
 
+import com.atlas.app.tr
+
+import com.atlas.app.R
+
+import com.atlas.app.acceptLanguage
 import com.google.gson.Gson
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
@@ -238,6 +243,7 @@ class AtlasApi(
       .url(buildUrl("/shares/$token"))
       .header("User-Agent", USER_AGENT)
       .header("Accept", "application/json, application/octet-stream;q=0.9, */*;q=0.5")
+      .header("Accept-Language", acceptLanguage())
       .get()
       .build()
     val response = executeCall(request)
@@ -256,6 +262,7 @@ class AtlasApi(
       .url(buildUrl("/shares/$token"))
       .header("User-Agent", USER_AGENT)
       .header("Accept", "application/octet-stream, */*")
+      .header("Accept-Language", acceptLanguage())
       .get()
     if (!range.isNullOrBlank()) builder.header("Range", range)
     val response = executeCall(builder.build())
@@ -273,6 +280,7 @@ class AtlasApi(
     encryptedName: String = "",
     encryptedHash: String = "",
     encryptedMeta: String = "",
+    folderId: String? = null,
   ): UploadInitResponse {
     val body = JsonObject().apply {
       addProperty("total_size", totalSize)
@@ -282,6 +290,7 @@ class AtlasApi(
       if (encryptedName.isNotEmpty()) addProperty("encrypted_name", encryptedName)
       if (encryptedHash.isNotEmpty()) addProperty("encrypted_hash", encryptedHash)
       if (encryptedMeta.isNotEmpty()) addProperty("encrypted_meta", encryptedMeta)
+      if (!folderId.isNullOrBlank()) addProperty("folder_id", folderId)
     }
     return gson.fromJson(executeJson("POST", "/upload/init", body = body), UploadInitResponse::class.java)
   }
@@ -294,6 +303,7 @@ class AtlasApi(
         .header("Authorization", "Bearer ${auth.token}")
         .header("X-Session-ID", auth.sessionId)
         .header("Accept", "application/json")
+        .header("Accept-Language", acceptLanguage())
         .put(data.toRequestBody(binaryMedia))
         .build()
     }
@@ -327,11 +337,17 @@ class AtlasApi(
 
   // --- URL downloads ---
 
-  fun downloadFromUrl(url: String, passphrase: String, format: String): UrlDownloadResponse {
+  fun downloadFromUrl(
+    url: String,
+    passphrase: String,
+    format: String,
+    folderId: String? = null,
+  ): UrlDownloadResponse {
     val body = JsonObject().apply {
       addProperty("url", url)
       if (passphrase.isNotEmpty()) addProperty("passphrase", passphrase)
       if (format.isNotEmpty()) addProperty("format", format)
+      if (!folderId.isNullOrBlank()) addProperty("folder_id", folderId)
     }
     return gson.fromJson(executeJson("POST", "/downloads", body = body), UrlDownloadResponse::class.java)
   }
@@ -356,8 +372,55 @@ class AtlasApi(
     }
   }
 
+  fun getDownloadRequest(requestId: String): DownloadRequestDto {
+    return gson.fromJson(
+      executeJson("GET", "/downloads/requests/$requestId"),
+      DownloadRequestDto::class.java,
+    )
+  }
+
+  fun cancelDownloadRequest(requestId: String) {
+    executeJson("DELETE", "/downloads/requests/$requestId")
+  }
+
+  fun listEncryptedNotifications(): List<EncryptedNotificationDto> {
+    return try {
+      val text = executeJson("GET", "/notifications")
+      gson.fromJson(text, Array<EncryptedNotificationDto>::class.java)?.toList() ?: emptyList()
+    } catch (e: AtlasApiException) {
+      if (e.errorCode == "NO_NOTIFICATIONS") emptyList() else throw e
+    }
+  }
+
+  fun createEncryptedNotification(ciphertext: String, nonce: String, keyId: String): EncryptedNotificationDto {
+    val body = JsonObject().apply {
+      addProperty("ciphertext", ciphertext)
+      addProperty("nonce", nonce)
+      addProperty("key_id", keyId)
+    }
+    return gson.fromJson(
+      executeJson("POST", "/notifications", body = body),
+      EncryptedNotificationDto::class.java,
+    )
+  }
+
+  fun deleteEncryptedNotification(notificationId: String) {
+    executeJson("DELETE", "/notifications/$notificationId")
+  }
+
+  fun clearEncryptedNotifications() {
+    executeJson("DELETE", "/notifications")
+  }
+
   fun deleteFile(fileId: String) {
     executeJson("DELETE", "/files/$fileId")
+  }
+
+  fun moveFile(fileId: String, folderId: String?) {
+    val body = JsonObject().apply {
+      if (folderId.isNullOrBlank()) add("folder_id", JsonNull.INSTANCE) else addProperty("folder_id", folderId)
+    }
+    executeJson("PUT", "/files/$fileId", body = body)
   }
 
   fun restoreFile(fileId: String) {
@@ -385,6 +448,7 @@ class AtlasApi(
         .header("Authorization", "Bearer ${auth.token}")
         .header("X-Session-ID", auth.sessionId)
         .header("Accept", "*/*")
+        .header("Accept-Language", acceptLanguage())
         .get()
       if (!range.isNullOrBlank()) b.header("Range", range)
       b.build()
@@ -409,7 +473,7 @@ class AtlasApi(
         .url(buildUrl(path, query))
         .header("User-Agent", USER_AGENT)
         .header("Accept", "application/json")
-        .header("Accept-Language", "en")
+        .header("Accept-Language", acceptLanguage())
         .header("Authorization", "Bearer ${a.token}")
         .header("X-Session-ID", a.sessionId)
       when (method.uppercase()) {
@@ -417,7 +481,7 @@ class AtlasApi(
         "DELETE" -> if (body == null) builder.delete() else builder.delete(jsonBody(body))
         "PUT" -> builder.put(jsonBody(body ?: JsonObject()))
         "POST" -> builder.post(jsonBody(body ?: JsonObject()))
-        else -> throw IllegalArgumentException("Unsupported method $method")
+        else -> throw IllegalArgumentException(tr(R.string.atlas_unsupported_method_0_4d66c8b2, method))
       }
       builder.build()
     }
@@ -429,13 +493,13 @@ class AtlasApi(
         .url(buildUrl(path, query))
         .header("User-Agent", USER_AGENT)
         .header("Accept", "application/json")
-        .header("Accept-Language", "en")
+        .header("Accept-Language", acceptLanguage())
       when (method.uppercase()) {
         "GET" -> builder.get()
         "DELETE" -> if (body == null) builder.delete() else builder.delete(jsonBody(body))
         "PUT" -> builder.put(jsonBody(body ?: JsonObject()))
         "POST" -> builder.post(jsonBody(body ?: JsonObject()))
-        else -> throw IllegalArgumentException("Unsupported method $method")
+        else -> throw IllegalArgumentException(tr(R.string.atlas_unsupported_method_0_4d66c8b2, method))
       }
       executeCall(builder.build())
     }
@@ -480,6 +544,7 @@ class AtlasApi(
       .url(buildUrl("/auth/refresh"))
       .header("User-Agent", USER_AGENT)
       .header("Accept", "application/json")
+      .header("Accept-Language", acceptLanguage())
       .header("Authorization", "Bearer ${auth.token}")
       .header("X-Session-ID", auth.sessionId)
       .post(jsonBody(JsonObject()))
@@ -489,16 +554,16 @@ class AtlasApi(
     val text = response.use { it.body.string() }
     val parsed = gson.fromJson(text, RefreshResponse::class.java)
     if (parsed.token.isNullOrBlank()) {
-      throw AtlasApiException(401, "TOKEN_EXPIRED", "Server did not return a refreshed token")
+      throw AtlasApiException(401, "TOKEN_EXPIRED", tr(R.string.atlas_server_did_not_return_a_refreshed_token_88b027f9))
     }
     onRefreshed(parsed)
     return text
   }
 
   private fun requireAuth(): StoredAuth {
-    val auth = authProvider() ?: throw AtlasApiException(401, "UNAUTHORIZED", "Not signed in")
+    val auth = authProvider() ?: throw AtlasApiException(401, "UNAUTHORIZED", tr(R.string.atlas_not_signed_in_848d80ca))
     if (auth.token.isBlank() || auth.sessionId.isBlank()) {
-      throw AtlasApiException(401, "UNAUTHORIZED", "Not signed in")
+      throw AtlasApiException(401, "UNAUTHORIZED", tr(R.string.atlas_not_signed_in_848d80ca))
     }
     return auth
   }
@@ -509,9 +574,9 @@ class AtlasApi(
     return try {
       client.newCall(request).execute()
     } catch (e: IOException) {
-      throw AtlasApiException(0, "NETWORK_ERROR", e.message ?: "Network error")
+      throw AtlasApiException(0, "NETWORK_ERROR", e.message ?: tr(R.string.atlas_network_error_6cc153f0))
     } catch (e: IllegalArgumentException) {
-      throw AtlasApiException(0, "INVALID_SERVER", e.message ?: "Invalid server URL")
+      throw AtlasApiException(0, "INVALID_SERVER", e.message ?: tr(R.string.atlas_invalid_server_url_2d8ed86e))
     }
   }
 
@@ -533,29 +598,29 @@ class AtlasApi(
     val code = parsed?.error_code?.takeIf { it.isNotBlank() }
       ?: if (response.code == 401) "UNAUTHORIZED" else "HTTP_${response.code}"
     val message = parsed?.message?.takeIf { it.isNotBlank() }
-      ?: "Request failed (${response.code})"
+      ?: tr(R.string.atlas_request_failed_0_59025e2d, response.code)
     return AtlasApiException(response.code, code, message)
   }
 
   internal fun buildUrl(path: String, query: Map<String, String> = emptyMap()): HttpUrl {
     val baseStr = baseUrlProvider()?.trim()?.trimEnd('/')
-    if (baseStr.isNullOrBlank()) throw AtlasApiException(0, "NO_SERVER", "Server URL is not configured")
+    if (baseStr.isNullOrBlank()) throw AtlasApiException(0, "NO_SERVER", tr(R.string.atlas_server_url_is_not_configured_2b743b0d))
     val base = try {
       baseStr.toHttpUrlOrNull()
     } catch (_: Exception) {
       null
-    } ?: throw AtlasApiException(0, "INVALID_SERVER", "Invalid server URL")
+    } ?: throw AtlasApiException(0, "INVALID_SERVER", tr(R.string.atlas_invalid_server_url_2d8ed86e))
     if (!base.isHttps && !(base.scheme == "http" && isLocalOrPrivateHost(base.host))) {
       throw AtlasApiException(
         0,
         "INSECURE_SERVER",
-        "Use https:// for remote servers (HTTP is only allowed for localhost or private LAN addresses)",
+        tr(R.string.atlas_use_https_for_remote_servers_http_is_onl_d76ed94c),
       )
     }
     val builder = base.newBuilder()
     path.trim('/').split('/').filter { it.isNotEmpty() }.forEach { builder.addPathSegment(it) }
     query.forEach { (k, v) -> builder.addQueryParameter(k, v) }
-    return builder.build() ?: throw AtlasApiException(0, "INVALID_SERVER", "Invalid server URL")
+    return builder.build() ?: throw AtlasApiException(0, "INVALID_SERVER", tr(R.string.atlas_invalid_server_url_2d8ed86e))
   }
 
   companion object {
@@ -596,22 +661,22 @@ class AtlasApi(
      */
     fun normalizeServerUrl(raw: String): String {
       val trimmed = raw.trim().trimEnd('/')
-      if (trimmed.isEmpty()) throw IllegalArgumentException("Enter a server URL")
+      if (trimmed.isEmpty()) throw IllegalArgumentException(tr(R.string.atlas_enter_a_server_url_fbd951f7))
       val parsed = trimmed.toHttpUrlOrNull()
-        ?: throw IllegalArgumentException("Invalid URL")
+        ?: throw IllegalArgumentException(tr(R.string.atlas_invalid_url_bed22f60))
       if (!parsed.isHttps && !(parsed.scheme == "http" && isLocalOrPrivateHost(parsed.host))) {
         throw IllegalArgumentException(
-          "Use https:// for remote servers (HTTP is only allowed for localhost or private LAN addresses)",
+          tr(R.string.atlas_use_https_for_remote_servers_http_is_onl_d76ed94c),
         )
       }
       if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
-        throw IllegalArgumentException("URLs with embedded credentials are not allowed")
+        throw IllegalArgumentException(tr(R.string.atlas_urls_with_embedded_credentials_are_not_a_9defc41f))
       }
       if (parsed.query != null || parsed.fragment != null) {
-        throw IllegalArgumentException("Server URL must not contain a query or fragment")
+        throw IllegalArgumentException(tr(R.string.atlas_server_url_must_not_contain_a_query_or_f_2e5ed030))
       }
       val host = parsed.host
-      if (host.isBlank()) throw IllegalArgumentException("Invalid server host")
+      if (host.isBlank()) throw IllegalArgumentException(tr(R.string.atlas_invalid_server_host_c4fd6759))
       return trimmed
     }
 

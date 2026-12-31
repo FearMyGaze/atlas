@@ -7,9 +7,8 @@ import org.bouncycastle.crypto.params.Argon2Parameters
  * Argon2id key derivation compatible with the Atlas server:
  * memory = 32 MiB, iterations = 2, parallelism = 4, version 0x13, 64-byte output.
  *
- * The v2 AEAD format uses the first 32 bytes as its XChaCha20-Poly1305 key.
- * The legacy format uses bytes 0..31 as AES-256-CTR key and bytes 32..63 as
- * the HMAC-SHA256 key.
+ * Only the Atlas v2 format is supported; it uses the first 32 bytes as the
+ * XChaCha20-Poly1305 key. Bytes 32..63 are reserved.
  */
 object Argon2 {
   const val SALT_LEN = 16

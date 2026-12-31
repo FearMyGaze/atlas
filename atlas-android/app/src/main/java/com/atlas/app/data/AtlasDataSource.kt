@@ -1,5 +1,9 @@
 package com.atlas.app.data
 
+import com.atlas.app.tr
+
+import com.atlas.app.R
+
 import android.net.Uri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
@@ -24,7 +28,7 @@ class AtlasDataSource(private val file: SeekableAtlasFile) : BaseDataSource(fals
     readPosition = dataSpec.position
     val total = file.plaintextSize
     if (readPosition < 0L || readPosition > total) {
-      throw IOException("Requested position is outside the media file")
+      throw IOException(tr(R.string.atlas_requested_position_is_outside_the_media_b83c346d))
     }
     val available = total - readPosition
     bytesRemaining = if (dataSpec.length >= 0L) minOf(dataSpec.length, available) else available
@@ -41,7 +45,7 @@ class AtlasDataSource(private val file: SeekableAtlasFile) : BaseDataSource(fals
     } catch (e: IOException) {
       throw e
     } catch (e: Throwable) {
-      throw IOException(e.message ?: "Could not read media data", e)
+      throw IOException(e.message ?: tr(R.string.atlas_could_not_read_media_data_62ab32bc), e)
     }
     if (read < 0) return androidx.media3.common.C.RESULT_END_OF_INPUT
     if (read == 0) return 0

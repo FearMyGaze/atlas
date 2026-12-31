@@ -1,5 +1,9 @@
 package com.atlas.app.ui.screens
 
+import com.atlas.app.R
+
+import com.atlas.app.tr
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -54,13 +58,13 @@ fun SharesScreen(
     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
   ) {
     item {
-      Text("Open a share link", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+      Text(tr(R.string.atlas_open_a_share_link_bf2f9952), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
       Spacer(Modifier.height(6.dp))
       OutlinedTextField(
         value = tokenInput,
         onValueChange = { tokenInput = it },
-        label = { Text("Share token or URL") },
-        placeholder = { Text("Paste the share token") },
+        label = { Text(tr(R.string.atlas_share_token_or_url_674c2053)) },
+        placeholder = { Text(tr(R.string.atlas_paste_the_share_token_f04418a4)) },
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
       )
@@ -72,14 +76,14 @@ fun SharesScreen(
           val token = raw.substringAfter("/shares/", raw).substringAfterLast('/').trim()
           onOpenPublic(token)
         },
-      ) { Text("Open shared link") }
+      ) { Text(tr(R.string.atlas_open_shared_link_8d1dae5c)) }
       Spacer(Modifier.height(16.dp))
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Text("My share links", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(tr(R.string.atlas_my_share_links_b247de99), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(
           "${myShares.size}",
           style = MaterialTheme.typography.bodySmall,
@@ -88,7 +92,7 @@ fun SharesScreen(
       }
       Spacer(Modifier.height(4.dp))
       Text(
-        "Links created on this device are remembered here. Create new links from a file or folder's menu.",
+        tr(R.string.atlas_links_created_on_this_device_are_remembe_5cb6e977),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
@@ -98,7 +102,7 @@ fun SharesScreen(
     if (myShares.isEmpty()) {
       item {
         Text(
-          "No share links created on this device yet.",
+          tr(R.string.atlas_no_share_links_created_on_this_device_ye_548e4655),
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           modifier = Modifier.padding(vertical = 16.dp),
@@ -115,7 +119,7 @@ fun SharesScreen(
           Column(Modifier.padding(14.dp)) {
             Text(share.label.ifBlank { share.resourceId }, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             Text(
-              "${share.resourceType} • ${share.permission} • expires ${share.expiresAt.ifBlank { "unknown" }}",
+              tr(R.string.atlas_0_1_expires_2_cc887a6c, share.resourceType, share.permission, share.expiresAt.ifBlank { tr(R.string.atlas_unknown_50d8b4a9) }),
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -125,11 +129,11 @@ fun SharesScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
               TextButton(onClick = {
                 clipboard.setText(AnnotatedString(share.token))
-                vm.toast("Share token copied")
-              }) { Text("Copy") }
-              TextButton(onClick = { onOpenPublic(share.token) }) { Text("Open") }
+                vm.toast(tr(R.string.atlas_share_token_copied_95af2d17))
+              }) { Text(tr(R.string.atlas_copy_af74f7c5)) }
+              TextButton(onClick = { onOpenPublic(share.token) }) { Text(tr(R.string.atlas_open_cf9b7706)) }
               TextButton(onClick = { revokeTarget = share }) {
-                Text("Revoke", color = MaterialTheme.colorScheme.error)
+                Text(tr(R.string.atlas_revoke_0be72075), color = MaterialTheme.colorScheme.error)
               }
             }
           }
@@ -141,16 +145,16 @@ fun SharesScreen(
 
   revokeTarget?.let { share ->
     ConfirmDialog(
-      title = "Revoke share link?",
-      message = "The link for \"${share.label.ifBlank { share.resourceId }}\" will stop working immediately.",
-      confirmLabel = "Revoke",
+      title = tr(R.string.atlas_revoke_share_link_318d2456),
+      message = tr(R.string.atlas_the_link_for_0_will_stop_working_immedia_432d249e, share.label.ifBlank { share.resourceId }),
+      confirmLabel = tr(R.string.atlas_revoke_0be72075),
       destructive = true,
       onDismiss = { revokeTarget = null },
       onConfirm = {
         val target = share
         revokeTarget = null
-        vm.perform("Revoking share link", { vm.repository.revokeShare(target.id) }) {
-          vm.toast("Share link revoked")
+        vm.perform(tr(R.string.atlas_revoking_share_link_1240b79d), { vm.repository.revokeShare(target.id) }) {
+          vm.toast(tr(R.string.atlas_share_link_revoked_1a676893))
         }
       },
     )

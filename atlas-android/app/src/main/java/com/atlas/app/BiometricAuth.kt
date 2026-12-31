@@ -1,5 +1,7 @@
 package com.atlas.app
 
+import com.atlas.app.R
+
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -20,7 +22,7 @@ object BiometricAuth {
     onError: (String) -> Unit,
   ) {
     if (activity.isFinishing || activity.isDestroyed || activity.supportFragmentManager.isStateSaved) {
-      onError("Unable to start biometric authentication. Try again.")
+      onError(tr(R.string.atlas_unable_to_start_biometric_authentication_e38f048e))
       return
     }
     val executor = ContextCompat.getMainExecutor(activity)
@@ -37,9 +39,9 @@ object BiometricAuth {
             errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
             errorCode == BiometricPrompt.ERROR_CANCELED
           ) {
-            onError("Authentication cancelled")
+            onError(tr(R.string.atlas_authentication_cancelled_644f2461))
           } else {
-            onError(errString.toString().ifBlank { "Biometric authentication failed" })
+            onError(errString.toString().ifBlank { tr(R.string.atlas_biometric_authentication_failed_b49d798f) })
           }
         }
 
@@ -51,12 +53,12 @@ object BiometricAuth {
     val info = BiometricPrompt.PromptInfo.Builder()
       .setTitle(title)
       .setSubtitle(subtitle)
-      .setNegativeButtonText("Cancel")
+      .setNegativeButtonText(tr(R.string.atlas_cancel_77dfd213))
       .build()
     try {
       prompt.authenticate(info)
     } catch (e: Exception) {
-      onError(e.message?.takeIf { it.isNotBlank() } ?: "Unable to start biometric authentication.")
+      onError(e.message?.takeIf { it.isNotBlank() } ?: tr(R.string.atlas_unable_to_start_biometric_authentication_ceb1b300))
     }
   }
 }

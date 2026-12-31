@@ -4,16 +4,12 @@
 //! external network access additionally require `TEST_DOWNLOAD_URL` and
 //! `yt-dlp` (and optionally `ffmpeg` for video fixtures).
 
-use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
-use aes::Aes256;
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use hmac::{Hmac, Mac};
 use rand::RngCore;
 use reqwest::{Client, Method, Response};
 use serde_json::{json, Value};
-use sha2::Sha256;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -612,84 +608,7 @@ fn decrypt_data(encrypted: &[u8], passphrase: &str) -> Result<Vec<u8>, String> {
     if encrypted.len() >= V2_MAGIC.len() && &encrypted[..V2_MAGIC.len()] == V2_MAGIC {
         return decrypt_v2_data(encrypted, passphrase);
     }
-    if encrypted.len() < 60 {
-        return Err(format!(
-            "encrypted data too short: {} bytes",
-            encrypted.len()
-        ));
-    }
-    let salt = &encrypted[..16];
-    let counter_start = u64::from_be_bytes(encrypted[16..24].try_into().unwrap());
-    let meta_mac = &encrypted[24..56];
-    let chunk_count = u32::from_be_bytes(encrypted[56..60].try_into().unwrap()) as usize;
-
-    let mac_offset = 60;
-    let mac_total = chunk_count * 32;
-    if encrypted.len() < mac_offset + mac_total {
-        return Err(format!(
-            "data too short for chunk MACs: {} < {}",
-            encrypted.len(),
-            mac_offset + mac_total
-        ));
-    }
-
-    let chunk_macs: Vec<&[u8]> = (0..chunk_count)
-        .map(|i| {
-            let start = mac_offset + i * 32;
-            &encrypted[start..start + 32]
-        })
-        .collect();
-
-    let ciphertext = &encrypted[mac_offset + mac_total..];
-
-    // Derive key (64 bytes: 32 AES + 32 HMAC).
-    let full_key = derive_key_64(passphrase, salt);
-    let ct_key = &full_key[..32];
-    let hmac_key = &full_key[32..64];
-
-    // Verify meta MAC.
-    let mut meta = <Hmac<Sha256> as Mac>::new_from_slice(hmac_key)
-        .map_err(|_| "invalid HMAC key".to_string())?;
-    meta.update(b"meta");
-    for cm in &chunk_macs {
-        meta.update(cm);
-    }
-    meta.verify_slice(meta_mac)
-        .map_err(|_| "meta MAC mismatch".to_string())?;
-
-    // Verify each chunk's MAC and decrypt.
-    let mut plaintext = vec![0u8; ciphertext.len()];
-    let cipher = Aes256::new_from_slice(ct_key).map_err(|_| "invalid AES key".to_string())?;
-    let mut offset = 0usize;
-    for (i, chunk_mac) in chunk_macs.iter().enumerate() {
-        let remaining = ciphertext.len().saturating_sub(offset);
-        let sz = remaining.min(ENC_CHUNK_SIZE);
-        let chunk_ct = &ciphertext[offset..offset + sz];
-
-        let mut ch = <Hmac<Sha256> as Mac>::new_from_slice(hmac_key)
-            .map_err(|_| "invalid HMAC key".to_string())?;
-        ch.update(&(i as u32).to_le_bytes());
-        ch.update(chunk_ct);
-        ch.verify_slice(chunk_mac)
-            .map_err(|_| format!("chunk {i}: integrity check failed"))?;
-
-        let global_block_offset = (i as u64) * ((ENC_CHUNK_SIZE / 16) as u64);
-        let mut j = 0usize;
-        while j < sz {
-            let end = (j + 16).min(sz);
-            let block_count = counter_start + global_block_offset + (j / 16) as u64;
-            let mut counter = [0u8; 16];
-            counter[8..].copy_from_slice(&block_count.to_be_bytes());
-            cipher.encrypt_block(GenericArray::from_mut_slice(&mut counter));
-            for k in j..end {
-                plaintext[offset + k] = chunk_ct[k] ^ counter[k - j];
-            }
-            j += 16;
-        }
-        offset += sz;
-    }
-
-    Ok(plaintext)
+    Err("unsupported encrypted file format: only Atlas v2 is supported".to_string())
 }
 
 fn verify_crypto_round_trip(data: &[u8]) {

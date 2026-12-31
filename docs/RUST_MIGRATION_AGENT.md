@@ -17,25 +17,14 @@ background jobs. Do not change the public API or on-disk encrypted file format.
 1. **API compatibility**: Every route, method, status code, JSON field name, and
    `error_code` string must match `API.md` and the Go implementation. Empty list
    endpoints still return 404 (`NO_FILES`, `NO_FOLDERS`, `NO_SHARED_FOLDERS`, `NO_SESSIONS`, `NO_DOWNLOAD_REQUESTS`).
-2. **Encryption compatibility**: The legacy encrypted file format (Go-compatible and
-   still decryptable) is:
-   `salt(16) || counter_start(8 BE) || meta_mac(32) || chunk_count(4 BE) || chunk_macs(N*32) || ciphertext`.
-   New `POST /downloads` files use the v2 chunked AEAD format
-   `magic "ATLAS2\0\0"(8) || version(1)=2 || flags(1)=0 || reserved(2) || salt(16) ||
+2. **Encryption compatibility**: Only the Atlas v2 chunked AEAD format is supported;
+   legacy AES-256-CTR/HMAC files are rejected.
+   Format: `magic "ATLAS2\0\0"(8) || version(1)=2 || flags(1)=0 || reserved(2) || salt(16) ||
    nonce_prefix(16) || plaintext_size(8 BE) || chunk_count(4 BE) || reserved(8) ||
-   [1MiB XChaCha20-Poly1305 ciphertext + 16-byte tag]...`; `Crypter::decrypt` auto-detects
-   v2 via the magic prefix and falls back to legacy AES-CTR/HMAC decryption.
-   Legacy details:
-   - 1 MiB fixed chunks.
-   - AES-256-CTR with a manual counter block: 16 bytes, first 8 zero, last 8 =
-     big-endian `counter_start + chunk_index * (ChunkSize / 16) + block_index`.
-   - Per-chunk MAC = HMAC-SHA256(key=hmac_key, chunk_index as u32 LE || ciphertext chunk).
-   - Meta MAC = HMAC-SHA256(hmac_key, b"meta" || concatenated chunk MACs).
-   - Argon2id (v1.3, m=32768 KiB, t=2, p=4 by default) derives 64 bytes:
-     bytes 0..32 AES-CTR key, 32..64 HMAC key.
-   - `DISABLE_ENCRYPTION=true`: salt = `disabled-salt-000`, key = 64 × 0x42,
-     encrypt/decrypt are identity copies.
-   - Go-generated encrypted fixtures must decrypt in Rust and vice versa.
+   [1MiB XChaCha20-Poly1305 ciphertext + 16-byte tag]...`.
+   Argon2id (v1.3, m=32768 KiB, t=2, p=4 by default) derives 64 bytes; the first 32 bytes
+   are the XChaCha20-Poly1305 key. `DISABLE_ENCRYPTION=true`: salt = `disabled-salt-000`,
+   key = 64 × 0x42, encrypt/decrypt are identity copies.
 3. **PocketBase protocol**: Same collections, schemas, filters, headers, and endpoints
    (`/api/collections/...`, `/api/superusers` fallback `/api/admins`). Admin requests
    use raw admin token in the `Authorization` header. Auto-create/repair collections on
@@ -66,7 +55,7 @@ src/
   ratelimit.rs              — in-memory token bucket with periodic cleanup
   middleware.rs             — browser block + security headers, rate limit, client key
   auth.rs                   — PocketBase admin client + all CRUD/session helpers
-  crypto.rs                 — Argon2id, XChaCha20-Poly1305 AEAD (v2), legacy AES-256-CTR/HMAC decrypt, header parse
+  crypto.rs                 — Argon2id, XChaCha20-Poly1305 AEAD (v2 only), header parse
   storage.rs                — encrypted file I/O, chunked uploads, quotas, thumbnails
   processor.rs              — async thumbnail jobs + integrity cron worker
   handlers/
@@ -81,8 +70,8 @@ tests/                      — Rust integration tests + Go-generated crypto fix
 - `tokio` (rt-multi-thread, macros, net, fs, process, time, signal, io-util)
 - `serde` + `serde_json`
 - `reqwest` (default-features = false, features = `json`, `rustls-tls`) for PocketBase
-- `aes` 0.8, `hmac` 0.12, `sha2` 0.10, `argon2` 0.5, `rand` 0.8, `hex` 0.4
-- `chacha20poly1305` 0.10 for XChaCha20-Poly1305 v2 AEAD (legacy AES/HMAC retained for compatibility)
+- `sha2` 0.10, `argon2` 0.5, `rand` 0.8, `hex` 0.4
+- `chacha20poly1305` 0.10 for XChaCha20-Poly1305 v2 AEAD
 - `chrono` 0.4 for PocketBase timestamps and HTTP dates
 - `anyhow`, `tracing`, `tracing-subscriber` (json), `futures`
 
@@ -107,9 +96,8 @@ tests/                      — Rust integration tests + Go-generated crypto fix
   (`GetShareByToken`, `GetPermission`, `DeletePermission`, `DeletePermissionsForResource`
   return `None`/`Ok(())` on lookup failure). `decodeSession` must read PocketBase's
   system `created` field into `created_at` in API responses.
-- **crypto.rs**: Implement pure synchronous functions. Keep exact Go semantics for legacy
-  decryption (`generate_salt`, `derive_key`, `chunk_count`, legacy `parse_header`, legacy
-  AES-CTR/HMAC decrypt) and add v2 XChaCha20-Poly1305 `encrypt`/`decrypt` with `parse_v2_header`
+- **crypto.rs**: Implement pure synchronous functions. Support only v2 XChaCha20-Poly1305
+  `encrypt`/`decrypt` with `parse_v2_header`, `generate_salt`, `derive_key`, and `chunk_count`
   and magic auto-detection. Originally included:
   `generate_salt`, `derive_key`, `chunk_count`, `encrypt`, `decrypt`, `parse_header`,
   `encrypt_hex`, `decrypt_hex`, `header_size`. Add unit tests for Argon2id vectors,

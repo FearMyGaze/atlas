@@ -1,5 +1,9 @@
 package com.atlas.app.ui.components
 
+import com.atlas.app.R
+
+import com.atlas.app.tr
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -9,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -41,7 +46,7 @@ import kotlinx.coroutines.withContext
 private fun PermissionSelector(permission: String, onChange: (String) -> Unit) {
   Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     listOf("view", "write").forEach { p ->
-      val label = if (p == "view") "View" else "Write"
+      val label = if (p == "view") tr(R.string.atlas_view_69bd4ef9) else tr(R.string.atlas_write_4a489327)
       if (permission == p) {
         Button(onClick = { onChange(p) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
           Text(label)
@@ -56,128 +61,6 @@ private fun PermissionSelector(permission: String, onChange: (String) -> Unit) {
 }
 
 @Composable
-fun UrlDownloadDialog(vm: AtlasViewModel, onDismiss: () -> Unit) {
-  var urlText by remember { mutableStateOf("") }
-  var importedUrls by remember { mutableStateOf<List<String>>(emptyList()) }
-  var importedFileName by remember { mutableStateOf<String?>(null) }
-  var passphrase by remember { mutableStateOf("") }
-  var format by remember { mutableStateOf("bv*+ba/b") }
-  var localError by remember { mutableStateOf<String?>(null) }
-  val scope = rememberCoroutineScope()
-
-  val urlListLauncher = rememberLauncherForActivityResult(
-    ActivityResultContracts.OpenDocument(),
-  ) { uri ->
-    if (uri != null) {
-      scope.launch {
-        try {
-          val urls = withContext(Dispatchers.IO) { vm.repository.readUrlList(uri) }
-          if (urls.isEmpty()) {
-            localError = "No valid http(s) URLs found in that file"
-          } else {
-            importedUrls = urls
-            importedFileName = vm.repository.queryDisplayName(uri) ?: "URL list"
-            localError = null
-          }
-        } catch (e: Throwable) {
-          localError = e.message ?: "Could not read the selected URL list"
-        }
-      }
-    }
-  }
-
-  FormDialog(
-    title = "Download from URL",
-    confirmLabel = "Download",
-    confirmEnabled = urlText.isNotBlank() || importedUrls.isNotEmpty(),
-    onDismiss = onDismiss,
-    onConfirm = {
-      localError = null
-      val typed = parseUrlList(urlText)
-      val combined = (importedUrls + typed).distinct()
-      when {
-        combined.isEmpty() -> {
-          localError = "Enter at least one valid http(s) URL or pick a file with URLs"
-        }
-        passphrase.isNotEmpty() && (passphrase.length < 12 || passphrase.length > 128) -> {
-          localError = "Passphrase must be 12-128 characters (leave blank to auto-generate)"
-        }
-        else -> {
-          // Close immediately once the request is handed to the server; progress
-          // and results appear in the top bar and Notifications screen.
-          onDismiss()
-          vm.downloadUrls(combined, passphrase, format)
-        }
-      }
-    },
-  ) {
-    OutlinedTextField(
-      value = urlText,
-      onValueChange = { urlText = it },
-      label = { Text("URLs (one or more)") },
-      placeholder = { Text("https://example.com/video\nhttps://...") },
-      keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-      minLines = 2,
-      maxLines = 4,
-      modifier = Modifier.fillMaxWidth(),
-    )
-    Spacer(Modifier.height(8.dp))
-    OutlinedButton(
-      onClick = { urlListLauncher.launch(arrayOf("text/*", "application/octet-stream")) },
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Text(if (importedFileName == null) "Pick file with URLs" else "Pick another URL file")
-    }
-    if (importedUrls.isNotEmpty()) {
-      Spacer(Modifier.height(4.dp))
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-      ) {
-        Text(
-          "${importedUrls.size} URLs loaded${importedFileName?.let { " from $it" } ?: ""}",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.weight(1f),
-        )
-        TextButton(onClick = {
-          importedUrls = emptyList()
-          importedFileName = null
-        }) { Text("Clear") }
-      }
-    }
-    Spacer(Modifier.height(8.dp))
-    OutlinedTextField(
-      value = passphrase,
-      onValueChange = { passphrase = it },
-      label = { Text("Passphrase (optional)") },
-      supportingText = { Text("12-128 chars; blank = server generates one per file") },
-      singleLine = true,
-      modifier = Modifier.fillMaxWidth(),
-    )
-    Spacer(Modifier.height(8.dp))
-    OutlinedTextField(
-      value = format,
-      onValueChange = { format = it },
-      label = { Text("yt-dlp format") },
-      singleLine = true,
-      modifier = Modifier.fillMaxWidth(),
-    )
-    if (!localError.isNullOrBlank()) {
-      Spacer(Modifier.height(8.dp))
-      Text(localError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-    }
-    Spacer(Modifier.height(4.dp))
-    Text(
-      "The server downloads, thumbnails, and v2-encrypts each file. Passphrases are stored on this device and never in the notification history.",
-      style = MaterialTheme.typography.bodySmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-  }
-}
-
-@Composable
 fun NewFolderDialog(
   vm: AtlasViewModel,
   parentId: String?,
@@ -185,31 +68,46 @@ fun NewFolderDialog(
   onDone: () -> Unit,
 ) {
   var name by remember { mutableStateOf("") }
-  FormDialog(
-    title = if (parentId == null) "New folder" else "New subfolder",
-    confirmLabel = "Create",
-    confirmEnabled = name.isNotBlank(),
-    onDismiss = onDismiss,
-    onConfirm = {
-      if (name.isBlank()) return@FormDialog
-      vm.perform(
-        label = "Creating folder",
-        block = { vm.repository.createFolder(name, parentId) },
-        onSuccess = {
-          vm.toast("Folder created")
-          onDone()
-          onDismiss()
-        },
-      )
-    },
-  ) {
+  AtlasBottomSheet(onDismiss = onDismiss) {
+    Text(
+      if (parentId == null) tr(R.string.atlas_new_folder_a711999b) else tr(R.string.atlas_new_subfolder_d3135a97),
+      style = MaterialTheme.typography.titleLarge,
+      fontWeight = FontWeight.SemiBold,
+      modifier = Modifier.padding(bottom = 8.dp),
+    )
     OutlinedTextField(
       value = name,
       onValueChange = { name = it },
-      label = { Text("Folder name") },
+      label = { Text(tr(R.string.atlas_folder_name_b2ce023b)) },
       singleLine = true,
       modifier = Modifier.fillMaxWidth(),
     )
+    Spacer(Modifier.height(12.dp))
+    Button(
+      onClick = {
+        if (name.isBlank()) return@Button
+        vm.perform(
+          label = tr(R.string.atlas_creating_folder_ad45fea4),
+          block = { vm.repository.createFolder(name, parentId) },
+          onSuccess = {
+            vm.toast(tr(R.string.atlas_folder_created_d757fede))
+            onDone()
+            onDismiss()
+          },
+        )
+      },
+      enabled = name.isNotBlank(),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Text(tr(R.string.atlas_create_6e157c5d))
+    }
+    Spacer(Modifier.height(4.dp))
+    TextButton(
+      onClick = onDismiss,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Text(tr(R.string.atlas_cancel_77dfd213))
+    }
   }
 }
 
@@ -222,17 +120,17 @@ fun RenameFolderDialog(
 ) {
   var name by remember { mutableStateOf(folder.name.orEmpty()) }
   FormDialog(
-    title = "Rename folder",
-    confirmLabel = "Save",
+    title = tr(R.string.atlas_rename_folder_ebe08b9e),
+    confirmLabel = tr(R.string.atlas_save_efc007a3),
     confirmEnabled = name.isNotBlank(),
     onDismiss = onDismiss,
     onConfirm = {
       if (name.isBlank()) return@FormDialog
       vm.perform(
-        label = "Renaming folder",
+        label = tr(R.string.atlas_renaming_folder_8f0d2369),
         block = { vm.repository.updateFolder(folder.id.orEmpty(), name, folder.parent_id) },
         onSuccess = {
-          vm.toast("Folder renamed")
+          vm.toast(tr(R.string.atlas_folder_renamed_dad1b056))
           onDone()
           onDismiss()
         },
@@ -242,7 +140,7 @@ fun RenameFolderDialog(
     OutlinedTextField(
       value = name,
       onValueChange = { name = it },
-      label = { Text("Folder name") },
+      label = { Text(tr(R.string.atlas_folder_name_b2ce023b)) },
       singleLine = true,
       modifier = Modifier.fillMaxWidth(),
     )
@@ -260,11 +158,11 @@ fun FolderShareDialog(
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Share folder with user") },
+    title = { Text(tr(R.string.atlas_share_folder_with_user_07453b2e)) },
     text = {
       Column {
         Text(
-          "Enter the Atlas user ID to grant or revoke access.",
+          tr(R.string.atlas_enter_the_atlas_user_id_to_grant_or_revo_6ec3d0bb),
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -272,12 +170,12 @@ fun FolderShareDialog(
         OutlinedTextField(
           value = userId,
           onValueChange = { userId = it },
-          label = { Text("User ID") },
+          label = { Text(tr(R.string.atlas_user_id_23bf49da)) },
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(10.dp))
-        Text("Permission", style = MaterialTheme.typography.labelMedium)
+        Text(tr(R.string.atlas_permission_17857134), style = MaterialTheme.typography.labelMedium)
         Spacer(Modifier.height(6.dp))
         PermissionSelector(permission = permission, onChange = { permission = it })
       }
@@ -287,15 +185,15 @@ fun FolderShareDialog(
         enabled = userId.isNotBlank(),
         onClick = {
           vm.perform(
-            label = "Sharing folder",
+            label = tr(R.string.atlas_sharing_folder_c7fbb3e0),
             block = { vm.repository.shareFolder(folderId, userId, permission) },
             onSuccess = {
-              vm.toast("Folder shared")
+              vm.toast(tr(R.string.atlas_folder_shared_1e46f067))
               onDismiss()
             },
           )
         },
-      ) { Text("Share") }
+      ) { Text(tr(R.string.atlas_share_09ca55ca)) }
     },
     dismissButton = {
       Row {
@@ -303,16 +201,16 @@ fun FolderShareDialog(
           enabled = userId.isNotBlank(),
           onClick = {
             vm.perform(
-              label = "Revoking folder access",
+              label = tr(R.string.atlas_revoking_folder_access_4fd12221),
               block = { vm.repository.revokeFolderShare(folderId, userId) },
               onSuccess = {
-                vm.toast("Folder access revoked")
+                vm.toast(tr(R.string.atlas_folder_access_revoked_b846ddab))
                 onDismiss()
               },
             )
           },
-        ) { Text("Revoke", color = MaterialTheme.colorScheme.error) }
-        TextButton(onClick = onDismiss) { Text("Close") }
+        ) { Text(tr(R.string.atlas_revoke_0be72075), color = MaterialTheme.colorScheme.error) }
+        TextButton(onClick = onDismiss) { Text(tr(R.string.atlas_close_bbfa773e)) }
       }
     },
   )
@@ -334,19 +232,19 @@ fun CreateShareLinkDialog(
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Create share link") },
+    title = { Text(tr(R.string.atlas_create_share_link_3f366945)) },
     text = {
       Column {
-        Text("Resource: $label", style = MaterialTheme.typography.bodyMedium)
+        Text(tr(R.string.atlas_resource_0_39b4fac0, label), style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(10.dp))
-        Text("Permission", style = MaterialTheme.typography.labelMedium)
+        Text(tr(R.string.atlas_permission_17857134), style = MaterialTheme.typography.labelMedium)
         Spacer(Modifier.height(6.dp))
         PermissionSelector(permission = permission, onChange = { permission = it })
         Spacer(Modifier.height(10.dp))
         OutlinedTextField(
           value = expiryHours,
           onValueChange = { expiryHours = it.filter { ch -> ch.isDigit() } },
-          label = { Text("Expires in hours (1-720)") },
+          label = { Text(tr(R.string.atlas_expires_in_hours_1_720_4905b27d)) },
           singleLine = true,
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
           modifier = Modifier.fillMaxWidth(),
@@ -363,10 +261,10 @@ fun CreateShareLinkDialog(
           localError = null
           val hours = expiryHours.toIntOrNull()
           if (hours == null || hours < 1 || hours > 720) {
-            localError = "Enter between 1 and 720 hours"
+            localError = tr(R.string.atlas_enter_between_1_and_720_hours_6523af32)
           } else {
             vm.perform(
-              label = "Creating share link",
+              label = tr(R.string.atlas_creating_share_link_dd01b2e5),
               block = {
                 createdToken = vm.repository.createShare(
                   resourceType = resourceType,
@@ -377,17 +275,17 @@ fun CreateShareLinkDialog(
                 ).token.orEmpty()
               },
               onSuccess = {
-                vm.toast("Share link created")
+                vm.toast(tr(R.string.atlas_share_link_created_31d61337))
                 onCreated(createdToken)
                 onDismiss()
               },
             )
           }
         },
-      ) { Text("Create") }
+      ) { Text(tr(R.string.atlas_create_6e157c5d)) }
     },
     dismissButton = {
-      TextButton(onClick = onDismiss) { Text("Cancel") }
+      TextButton(onClick = onDismiss) { Text(tr(R.string.atlas_cancel_77dfd213)) }
     },
   )
 }
@@ -401,30 +299,30 @@ fun ShareCreatedDialog(
   val clipboard = LocalClipboardManager.current
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Share link created") },
+    title = { Text(tr(R.string.atlas_share_link_created_31d61337)) },
     text = {
       Column {
-        Text("Share token", style = MaterialTheme.typography.labelMedium)
+        Text(tr(R.string.atlas_share_token_d4afb3fc), style = MaterialTheme.typography.labelMedium)
         Spacer(Modifier.height(4.dp))
         Text(token, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(8.dp))
         Text(
-          "Anyone with this token can access the share until it expires.",
+          tr(R.string.atlas_anyone_with_this_token_can_access_the_sh_7190125a),
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
     },
     confirmButton = {
-      TextButton(onClick = onOpen) { Text("Open") }
+      TextButton(onClick = onOpen) { Text(tr(R.string.atlas_open_cf9b7706)) }
     },
     dismissButton = {
       Row {
         TextButton(onClick = {
           clipboard.setText(AnnotatedString(token))
           onDismiss()
-        }) { Text("Copy token") }
-        TextButton(onClick = onDismiss) { Text("Close") }
+        }) { Text(tr(R.string.atlas_copy_token_b3db22fa)) }
+        TextButton(onClick = onDismiss) { Text(tr(R.string.atlas_close_bbfa773e)) }
       }
     },
   )

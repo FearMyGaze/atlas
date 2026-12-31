@@ -1,8 +1,12 @@
 package com.atlas.app.ui.components
 
+import com.atlas.app.tr
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import com.atlas.app.AtlasViewModel
@@ -23,6 +27,7 @@ data class DownloadRequest(
 @Composable
 fun rememberDownloadLauncher(vm: AtlasViewModel, publicToken: String? = null): (DownloadRequest) -> Unit {
   val pending = remember { mutableStateOf<DownloadRequest?>(null) }
+  val queue = remember { mutableStateListOf<DownloadRequest>() }
   val launcher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/octet-stream"),
   ) { uri ->
@@ -36,10 +41,21 @@ fun rememberDownloadLauncher(vm: AtlasViewModel, publicToken: String? = null): (
       }
     }
   }
+  LaunchedEffect(pending.value, queue.size) {
+    if (pending.value == null && queue.isNotEmpty()) {
+      val next = queue.removeAt(0)
+      pending.value = next
+      launcher.launch(next.suggestedName)
+    }
+  }
   return remember(vm, launcher, publicToken) {
     { request ->
-      pending.value = request
-      launcher.launch(request.suggestedName)
+      if (pending.value == null) {
+        pending.value = request
+        launcher.launch(request.suggestedName)
+      } else {
+        queue.add(request)
+      }
     }
   }
 }

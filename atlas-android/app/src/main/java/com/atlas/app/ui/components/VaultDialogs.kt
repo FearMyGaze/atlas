@@ -1,5 +1,9 @@
 package com.atlas.app.ui.components
 
+import com.atlas.app.R
+
+import com.atlas.app.tr
+
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -49,32 +53,28 @@ fun VaultSetupDialog(
 
   AlertDialog(
     onDismissRequest = { if (!busy) onDismiss() },
-    title = { Text("Set up key vault") },
+    title = { Text(tr(R.string.atlas_set_up_key_vault_907fa994)) },
     text = {
       Column {
         Text(
-          "Choose a vault passphrase separate from your account password. It never leaves this device and encrypts the key that protects your synced file passphrases.",
+          tr(R.string.atlas_choose_a_vault_passphrase_separate_from_d4bb0978),
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
+        PasswordField(
           value = passphrase,
           onValueChange = { passphrase = it },
-          label = { Text("Vault passphrase (12-128 chars)") },
-          singleLine = true,
+          label = tr(R.string.atlas_vault_passphrase_12_128_chars_d369955f),
           enabled = !busy,
-          visualTransformation = PasswordVisualTransformation(),
           modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
+        PasswordField(
           value = confirm,
           onValueChange = { confirm = it },
-          label = { Text("Confirm vault passphrase") },
-          singleLine = true,
+          label = tr(R.string.atlas_confirm_vault_passphrase_47a3624f),
           enabled = !busy,
-          visualTransformation = PasswordVisualTransformation(),
           modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
@@ -85,7 +85,7 @@ fun VaultSetupDialog(
             enabled = !busy,
           )
           Text(
-            "Generate a one-time recovery key",
+            tr(R.string.atlas_generate_a_one_time_recovery_key_e1f88008),
             style = MaterialTheme.typography.bodyMedium,
           )
         }
@@ -102,10 +102,10 @@ fun VaultSetupDialog(
           error = null
           when {
             passphrase.length < 12 || passphrase.length > 128 -> {
-              error = "Vault passphrase must be 12-128 characters"
+              error = tr(R.string.atlas_vault_passphrase_must_be_12_128_characte_b95abf9a)
             }
             passphrase != confirm -> {
-              error = "Vault passphrases do not match"
+              error = tr(R.string.atlas_vault_passphrases_do_not_match_5a71d05a)
             }
             else -> {
               busy = true
@@ -116,7 +116,7 @@ fun VaultSetupDialog(
                   }
                   passphrase = ""
                   confirm = ""
-                  vm.toast("Key vault created")
+                  vm.toast(tr(R.string.atlas_key_vault_created_57f6e8c3))
                   onCreated(recovery)
                   onDismiss()
                 } catch (e: Throwable) {
@@ -128,10 +128,10 @@ fun VaultSetupDialog(
             }
           }
         },
-      ) { Text(if (busy) "Creating…" else "Create vault") }
+      ) { Text(if (busy) tr(R.string.atlas_creating_94d7d8ee) else tr(R.string.atlas_create_vault_cd830346)) }
     },
     dismissButton = {
-      TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
+      TextButton(onClick = onDismiss, enabled = !busy) { Text(tr(R.string.atlas_cancel_77dfd213)) }
     },
   )
 }
@@ -161,35 +161,42 @@ fun VaultUnlockDialog(
 
   AlertDialog(
     onDismissRequest = { if (!busy) onDismiss() },
-    title = { Text("Unlock key vault") },
+    title = { Text(tr(R.string.atlas_unlock_key_vault_32eb63dd)) },
     text = {
       Column {
         Text(
           if (recoveryMode) {
-            "Enter the recovery key you saved when the vault was created."
+            tr(R.string.atlas_enter_the_recovery_key_you_saved_when_th_e9518140)
           } else {
-            "Enter your vault passphrase to load your synced file passphrases on this device."
+            tr(R.string.atlas_enter_your_vault_passphrase_to_load_your_11c76aa0)
           },
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
-          value = value,
-          onValueChange = { next ->
-            // Auto-switch when a full recovery key is pasted into the
-            // passphrase field, and normalize whitespace/newlines.
-            applyInput(next, pasted = next.length > value.length + 8)
-          },
-          label = { Text(if (recoveryMode) "Recovery key" else "Vault passphrase") },
-          singleLine = true,
-          enabled = !busy,
-          keyboardOptions = KeyboardOptions(
-            keyboardType = if (recoveryMode) KeyboardType.Ascii else KeyboardType.Password,
-          ),
-          visualTransformation = if (recoveryMode) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
-          modifier = Modifier.fillMaxWidth(),
-        )
+        if (recoveryMode) {
+          OutlinedTextField(
+            value = value,
+            onValueChange = { next ->
+              applyInput(next, pasted = next.length > value.length + 8)
+            },
+            label = { Text(tr(R.string.atlas_recovery_key_2e524a4f)) },
+            singleLine = true,
+            enabled = !busy,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+            modifier = Modifier.fillMaxWidth(),
+          )
+        } else {
+          PasswordField(
+            value = value,
+            onValueChange = { next ->
+              applyInput(next, pasted = next.length > value.length + 8)
+            },
+            label = tr(R.string.atlas_vault_passphrase_00bc155a),
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
           TextButton(
@@ -200,20 +207,20 @@ fun VaultUnlockDialog(
               error = null
             },
           ) {
-            Text(if (recoveryMode) "Use vault passphrase instead" else "Use recovery key instead")
+            Text(if (recoveryMode) tr(R.string.atlas_use_vault_passphrase_instead_995b5bd6) else tr(R.string.atlas_use_recovery_key_instead_47b5dcad))
           }
           TextButton(
             enabled = !busy,
             onClick = {
               val clip = clipboard.getText()?.text?.trim().orEmpty()
               if (clip.isEmpty()) {
-                error = "Clipboard is empty"
+                error = tr(R.string.atlas_clipboard_is_empty_576f7016)
               } else {
                 applyInput(clip, pasted = true)
               }
             },
           ) {
-            Text("Paste")
+            Text(tr(R.string.atlas_paste_db248300))
           }
         }
         error?.let {
@@ -229,7 +236,7 @@ fun VaultUnlockDialog(
           error = null
           val isRecovery = recoveryMode || VaultCrypto.looksLikeRecoveryKey(value)
           if (isRecovery && !VaultCrypto.looksLikeRecoveryKey(value)) {
-            error = "Recovery key must be 64 hexadecimal characters"
+            error = tr(R.string.atlas_recovery_key_must_be_64_hexadecimal_char_e220db05)
             return@Button
           }
           busy = true
@@ -245,7 +252,7 @@ fun VaultUnlockDialog(
                 }
               }
               value = ""
-              vm.toast("Key vault unlocked")
+              vm.toast(tr(R.string.atlas_key_vault_unlocked_ab5c997b))
               onDismiss()
             } catch (e: Throwable) {
               error = vm.friendlyError(e)
@@ -254,10 +261,10 @@ fun VaultUnlockDialog(
             }
           }
         },
-      ) { Text(if (busy) "Unlocking…" else "Unlock") }
+      ) { Text(if (busy) tr(R.string.atlas_unlocking_df526fa3) else tr(R.string.atlas_unlock_1526a17e)) }
     },
     dismissButton = {
-      TextButton(onClick = onDismiss, enabled = !busy) { Text("Later") }
+      TextButton(onClick = onDismiss, enabled = !busy) { Text(tr(R.string.atlas_later_56e2f5d3)) }
     },
   )
 }
@@ -276,36 +283,30 @@ fun VaultChangePassphraseDialog(
 
   AlertDialog(
     onDismissRequest = { if (!busy) onDismiss() },
-    title = { Text("Change vault passphrase") },
+    title = { Text(tr(R.string.atlas_change_vault_passphrase_70345b99)) },
     text = {
       Column {
-        OutlinedTextField(
+        PasswordField(
           value = current,
           onValueChange = { current = it },
-          label = { Text("Current vault passphrase") },
-          singleLine = true,
+          label = tr(R.string.atlas_current_vault_passphrase_c5f4d0e9),
           enabled = !busy,
-          visualTransformation = PasswordVisualTransformation(),
           modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
+        PasswordField(
           value = next,
           onValueChange = { next = it },
-          label = { Text("New vault passphrase (12-128 chars)") },
-          singleLine = true,
+          label = tr(R.string.atlas_new_vault_passphrase_12_128_chars_c513c9e1),
           enabled = !busy,
-          visualTransformation = PasswordVisualTransformation(),
           modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
+        PasswordField(
           value = confirm,
           onValueChange = { confirm = it },
-          label = { Text("Confirm new passphrase") },
-          singleLine = true,
+          label = tr(R.string.atlas_confirm_new_passphrase_0057bb5e),
           enabled = !busy,
-          visualTransformation = PasswordVisualTransformation(),
           modifier = Modifier.fillMaxWidth(),
         )
         error?.let {
@@ -320,8 +321,8 @@ fun VaultChangePassphraseDialog(
         onClick = {
           error = null
           when {
-            next.length < 12 || next.length > 128 -> error = "Vault passphrase must be 12-128 characters"
-            next != confirm -> error = "New vault passphrases do not match"
+            next.length < 12 || next.length > 128 -> error = tr(R.string.atlas_vault_passphrase_must_be_12_128_characte_b95abf9a)
+            next != confirm -> error = tr(R.string.atlas_new_vault_passphrases_do_not_match_5299aadb)
             else -> {
               busy = true
               scope.launch {
@@ -332,7 +333,7 @@ fun VaultChangePassphraseDialog(
                   current = ""
                   next = ""
                   confirm = ""
-                  vm.toast("Vault passphrase changed")
+                  vm.toast(tr(R.string.atlas_vault_passphrase_changed_3b00d496))
                   onDismiss()
                 } catch (e: Throwable) {
                   error = vm.friendlyError(e)
@@ -343,10 +344,10 @@ fun VaultChangePassphraseDialog(
             }
           }
         },
-      ) { Text(if (busy) "Saving…" else "Change") }
+      ) { Text(if (busy) tr(R.string.atlas_saving_56a2285c) else tr(R.string.atlas_change_64fbd995)) }
     },
     dismissButton = {
-      TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
+      TextButton(onClick = onDismiss, enabled = !busy) { Text(tr(R.string.atlas_cancel_77dfd213)) }
     },
   )
 }
@@ -359,16 +360,16 @@ fun RecoveryKeyDialog(
   val clipboard = LocalClipboardManager.current
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Vault recovery key") },
+    title = { Text(tr(R.string.atlas_vault_recovery_key_1c8f3ae8)) },
     text = {
       Column {
         Text(
-          "Save this key somewhere safe and separate from your vault passphrase. It is shown only once and can unlock your vault if you forget the passphrase.",
+          tr(R.string.atlas_save_this_key_somewhere_safe_and_separat_2f1a77aa),
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(10.dp))
-        Text("Recovery key", style = MaterialTheme.typography.labelMedium)
+        Text(tr(R.string.atlas_recovery_key_2e524a4f), style = MaterialTheme.typography.labelMedium)
         Spacer(Modifier.height(4.dp))
         Text(
           recoveryKey,
@@ -378,13 +379,13 @@ fun RecoveryKeyDialog(
       }
     },
     confirmButton = {
-      Button(onClick = onDismiss) { Text("I saved it") }
+      Button(onClick = onDismiss) { Text(tr(R.string.atlas_i_saved_it_3e225552)) }
     },
     dismissButton = {
       TextButton(onClick = {
         clipboard.setText(AnnotatedString(recoveryKey))
         onDismiss()
-      }) { Text("Copy key") }
+      }) { Text(tr(R.string.atlas_copy_key_dab7162a)) }
     },
   )
 }

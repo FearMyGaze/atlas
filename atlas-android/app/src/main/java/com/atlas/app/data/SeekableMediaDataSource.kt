@@ -1,5 +1,9 @@
 package com.atlas.app.data
 
+import com.atlas.app.tr
+
+import com.atlas.app.R
+
 import android.media.MediaDataSource
 import com.atlas.app.crypto.SeekableAtlasFile
 import java.io.IOException
@@ -16,7 +20,7 @@ class SeekableMediaDataSource(val file: SeekableAtlasFile) : MediaDataSource() {
     } catch (e: IOException) {
       throw e
     } catch (e: Throwable) {
-      throw IOException(e.message ?: "Could not read media data", e)
+      throw IOException(e.message ?: tr(R.string.atlas_could_not_read_media_data_62ab32bc), e)
     }
   }
 

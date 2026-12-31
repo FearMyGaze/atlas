@@ -110,26 +110,15 @@ export PB_DATA_HOST_PATH="$PB_PATH"
 export TMP_HOST_PATH="$TMP_PATH"
 
 MODE=compose
-REMOTE=0
-TAILSCALE=0
 CLOUDFLARE=0
-CLOUDFLARE_QUICK=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --status) MODE=status; shift ;;
-    --remote) REMOTE=1; shift ;;
-    --tailscale) TAILSCALE=1; shift ;;
     --cloudflare) CLOUDFLARE=1; shift ;;
-    --cloudflare-quick) CLOUDFLARE_QUICK=1; shift ;;
     --) shift; break ;;
     *) break ;;
   esac
 done
-
-if [ $((REMOTE + TAILSCALE + CLOUDFLARE + CLOUDFLARE_QUICK)) -gt 1 ]; then
-  printf 'atlas: choose only one of --remote, --tailscale, --cloudflare, or --cloudflare-quick\n' >&2
-  exit 2
-fi
 
 if [ "$MODE" = "status" ]; then
   printf 'DATA_HOST_PATH=%s\n' "$DATA_HOST_PATH"
@@ -138,22 +127,10 @@ if [ "$MODE" = "status" ]; then
   exit 0
 fi
 
-if [ "$REMOTE" = "1" ]; then
-  exec docker compose --project-directory "$ROOT" --env-file "$ENV_FILE" \
-    -f "$ROOT/deploy/docker-compose.yml" \
-    -f "$ROOT/deploy/docker-compose.remote.yml" "$@"
-elif [ "$TAILSCALE" = "1" ]; then
-  exec docker compose --project-directory "$ROOT" --env-file "$ENV_FILE" \
-    -f "$ROOT/deploy/docker-compose.yml" \
-    -f "$ROOT/deploy/docker-compose.tailscale.yml" "$@"
-elif [ "$CLOUDFLARE" = "1" ]; then
+if [ "$CLOUDFLARE" = "1" ]; then
   exec docker compose --project-directory "$ROOT" --env-file "$ENV_FILE" \
     -f "$ROOT/deploy/docker-compose.yml" \
     -f "$ROOT/deploy/docker-compose.cloudflare.yml" "$@"
-elif [ "$CLOUDFLARE_QUICK" = "1" ]; then
-  exec docker compose --project-directory "$ROOT" --env-file "$ENV_FILE" \
-    -f "$ROOT/deploy/docker-compose.yml" \
-    -f "$ROOT/deploy/docker-compose.cloudflare-quick.yml" "$@"
 else
   exec docker compose --project-directory "$ROOT" --env-file "$ENV_FILE" \
     -f "$ROOT/deploy/docker-compose.yml" "$@"

@@ -2,6 +2,8 @@ use anyhow::Result;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tracing::Level;
+use tracing_subscriber::fmt::format::Writer;
+use tracing_subscriber::fmt::time::FormatTime;
 
 use atlas::access::AccessLogger;
 use atlas::auth::AuthClient;
@@ -13,10 +15,19 @@ use atlas::routes;
 use atlas::state::AppState;
 use atlas::storage::Storage;
 
+struct GreeceTimer;
+
+impl FormatTime for GreeceTimer {
+    fn format_time(&self, w: &mut Writer<'_>) -> std::fmt::Result {
+        write!(w, "{}", atlas::time::now_greece_string())
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .json()
+        .with_timer(GreeceTimer)
         .with_max_level(Level::INFO)
         .init();
 

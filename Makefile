@@ -1,10 +1,7 @@
-.PHONY: build run docker-up docker-up-remote docker-up-tailscale docker-up-cloudflare docker-up-cloudflare-quick cloudflare-url docker-down docker-build docker-logs docker-rebuild clean tests test lint vet fmt fmt-check tidy access-ips storage-status
+.PHONY: build run docker-up docker-up-cloudflare docker-down docker-build docker-logs docker-rebuild clean tests test lint vet fmt fmt-check tidy access-ips storage-status
 
 COMPOSE := ./deploy/compose.sh
-REMOTE_COMPOSE := ./deploy/compose.sh --remote
-TAILSCALE_COMPOSE := ./deploy/compose.sh --tailscale
 CLOUDFLARE_COMPOSE := ./deploy/compose.sh --cloudflare
-CLOUDFLARE_QUICK_COMPOSE := ./deploy/compose.sh --cloudflare-quick
 
 build:
 	cargo build --release --manifest-path atlas-server/Cargo.toml
@@ -16,22 +13,20 @@ docker-build:
 	$(COMPOSE) build
 
 docker-up:
-	$(COMPOSE) up -d
-
-docker-up-remote:
-	$(REMOTE_COMPOSE) up -d --remove-orphans
-
-docker-up-tailscale:
-	$(TAILSCALE_COMPOSE) up -d --remove-orphans
+	@token="$$CLOUDFLARE_TUNNEL_TOKEN"; \
+	if [ -z "$$token" ] && [ -f .env ]; then \
+		token=$$(sed -n 's/^[[:space:]]*CLOUDFLARE_TUNNEL_TOKEN=//p' .env | tail -n 1 | tr -d '\r"'); \
+	fi; \
+	if [ -n "$$token" ]; then \
+		echo "Starting Atlas with Cloudflare named tunnel (CLOUDFLARE_TUNNEL_TOKEN set)"; \
+		$(CLOUDFLARE_COMPOSE) up -d --remove-orphans; \
+	else \
+		echo "Starting Atlas locally (CLOUDFLARE_TUNNEL_TOKEN not set)"; \
+		$(COMPOSE) up -d --remove-orphans; \
+	fi
 
 docker-up-cloudflare:
 	$(CLOUDFLARE_COMPOSE) up -d --remove-orphans
-
-docker-up-cloudflare-quick:
-	$(CLOUDFLARE_QUICK_COMPOSE) up -d --remove-orphans
-
-cloudflare-url:
-	@docker logs atlas-cloudflared-1 2>&1 | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -n 1
 
 docker-down:
 	$(COMPOSE) down --remove-orphans
@@ -52,10 +47,10 @@ test:
 	cd atlas-server && cargo test
 
 tests: docker-build
-	DISABLE_RATE_LIMIT=true $(COMPOSE) up -d --force-recreate app
+	DISABLE_RATE_LIMIT=true REQUIRE_APPROVED_SESSIONS=false AUTO_APPROVE_SESSIONS=false ALLOW_REGISTRATION=true $(COMPOSE) up -d --force-recreate app
 	sleep 3
-	DISABLE_RATE_LIMIT=true $(COMPOSE) --profile test build test
-	DISABLE_RATE_LIMIT=true $(COMPOSE) --profile test run --rm test
+	DISABLE_RATE_LIMIT=true REQUIRE_APPROVED_SESSIONS=false AUTO_APPROVE_SESSIONS=false ALLOW_REGISTRATION=true $(COMPOSE) --profile test build test
+	DISABLE_RATE_LIMIT=true REQUIRE_APPROVED_SESSIONS=false AUTO_APPROVE_SESSIONS=false ALLOW_REGISTRATION=true $(COMPOSE) --profile test run --rm test
 
 fmt:
 	cd atlas-server && cargo fmt

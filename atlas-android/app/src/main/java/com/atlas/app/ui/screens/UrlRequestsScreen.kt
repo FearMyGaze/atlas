@@ -1,5 +1,9 @@
 package com.atlas.app.ui.screens
 
+import com.atlas.app.R
+
+import com.atlas.app.tr
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -30,13 +34,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.atlas.app.AtlasViewModel
+import com.atlas.app.data.AppNotification
 import com.atlas.app.data.DownloadRequestDto
 import com.atlas.app.ui.components.AtlasTopBar
 import com.atlas.app.ui.components.ErrorBanner
 import kotlinx.coroutines.delay
 
 private fun prettyTime(raw: String?): String {
-  val value = raw?.takeIf { it.isNotBlank() } ?: return "unknown time"
+  val value = raw?.takeIf { it.isNotBlank() } ?: return tr(R.string.atlas_unknown_time_760f772d)
   return value.replace("T", " ").removeSuffix("Z")
 }
 
@@ -45,18 +50,24 @@ fun UrlRequestsScreen(
   vm: AtlasViewModel,
   onBack: (() -> Unit)? = null,
 ) {
-  val load by vm.downloadRequests.collectAsState()
+  val notificationsLoad by vm.notifications.collectAsState()
+  val requestsLoad by vm.downloadRequests.collectAsState()
   val clipboard = LocalClipboardManager.current
 
   LaunchedEffect(Unit) {
     while (true) {
+      vm.loadNotifications()
       vm.loadDownloadRequests()
-      delay(3000)
+      delay(5000)
     }
   }
 
   Scaffold(
-    topBar = { AtlasTopBar(title = "Notifications", onBack = onBack) },
+    topBar = {
+      if (onBack != null) {
+        AtlasTopBar(title = tr(R.string.atlas_notifications_753a22b2), onBack = onBack)
+      }
+    },
   ) { padding ->
     LazyColumn(
       modifier = Modifier
@@ -72,50 +83,91 @@ fun UrlRequestsScreen(
         ) {
           Column(Modifier.weight(1f)) {
             Text(
-              "Download notifications",
+              tr(R.string.atlas_encrypted_notification_history_93c8c176),
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.SemiBold,
             )
             Text(
-              "URL download requests made by your account on any device, including failed attempts. Passphrases are never stored here.",
+              tr(R.string.atlas_stored_encrypted_on_the_server_decrypted_9669e69f),
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
-          TextButton(onClick = { vm.loadDownloadRequests() }) { Text("Refresh") }
+          TextButton(onClick = {
+            vm.loadNotifications()
+            vm.loadDownloadRequests()
+          }) { Text(tr(R.string.atlas_refresh_56e3badc)) }
         }
         Spacer(Modifier.height(8.dp))
       }
 
-      if (load.loading && load.data == null) {
-        item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
+      val activeRequests = requestsLoad.data.orEmpty().filter {
+        val status = it.status?.lowercase().orEmpty()
+        status == "pending" || status == "processing"
       }
-      load.error?.let { error ->
-        item { ErrorBanner(error, onRetry = { vm.loadDownloadRequests() }) }
+      if (activeRequests.isNotEmpty()) {
+        item {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Text(
+              "${activeRequests.size} active download${if (activeRequests.size == 1) "" else "s"}",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.SemiBold,
+              modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { vm.stopAllActiveDownloads() }) { Text(tr(R.string.atlas_stop_all_a3a30f09)) }
+          }
+        }
+        items(activeRequests, key = { "active-${it.id ?: it.url}" }) { request ->
+          ActiveRequestCard(request = request)
+        }
+        item { Spacer(Modifier.height(8.dp)) }
       }
 
-      val requests = load.data.orEmpty()
-      if (requests.isEmpty() && !load.loading && load.error == null) {
+      if (notificationsLoad.loading && notificationsLoad.data == null) {
+        item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
+      }
+      notificationsLoad.error?.let { error ->
+        item { ErrorBanner(error, onRetry = { vm.loadNotifications() }) }
+      }
+
+      val notifications = notificationsLoad.data.orEmpty()
+      if (notifications.isNotEmpty()) {
+        item {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+          ) {
+            TextButton(onClick = { vm.clearNotifications() }) { Text(tr(R.string.atlas_clear_all_c043160a)) }
+          }
+        }
+      }
+      if (notifications.isEmpty() && !notificationsLoad.loading && notificationsLoad.error == null) {
         item {
           Text(
-            "No URL download requests yet. Use \"From URL\" on the Files screen to request a download.",
+            tr(R.string.atlas_no_notifications_yet_url_download_errors_00c861c6),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 24.dp),
           )
         }
       } else {
-        items(requests, key = { "url-request-${it.id ?: it.created_at ?: it.url}" }) { request ->
-          UrlRequestCard(
-            request = request,
+        items(notifications, key = { "notification-${it.id}" }) { item ->
+          NotificationCard(
+            notification = item,
             onCopyUrl = {
-              clipboard.setText(AnnotatedString(request.url.orEmpty()))
-              vm.toast("URL copied")
+              clipboard.setText(AnnotatedString(item.url))
+              vm.toast(tr(R.string.atlas_url_copied_73a9becc))
             },
             onCopyFileId = {
-              clipboard.setText(AnnotatedString(request.file_id.orEmpty()))
-              vm.toast("File ID copied")
+              clipboard.setText(AnnotatedString(item.fileId))
+              vm.toast(tr(R.string.atlas_file_id_copied_018ef8dd))
             },
+            onDelete = { vm.deleteNotification(item.id) },
           )
         }
       }
@@ -126,27 +178,51 @@ fun UrlRequestsScreen(
 }
 
 @Composable
-private fun UrlRequestCard(
-  request: DownloadRequestDto,
+private fun ActiveRequestCard(request: DownloadRequestDto) {
+  Card(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(vertical = 4.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(Modifier.padding(14.dp)) {
+      Text(
+        request.url?.takeIf { it.isNotBlank() } ?: tr(R.string.atlas_url_download_0edd81d2),
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = FontWeight.Medium,
+        maxLines = 3,
+        overflow = TextOverflow.Ellipsis,
+      )
+      Spacer(Modifier.height(4.dp))
+      Text(
+        tr(R.string.atlas_processing_on_server_started_0_0df9522d, prettyTime(request.created_at)),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+}
+
+@Composable
+private fun NotificationCard(
+  notification: AppNotification,
   onCopyUrl: () -> Unit,
   onCopyFileId: () -> Unit,
+  onDelete: () -> Unit,
 ) {
-  val status = request.status?.lowercase().orEmpty()
+  val status = notification.status.lowercase()
   val statusLabel = when (status) {
-    "success" -> "Completed"
-    "failed" -> "Failed"
-    "pending" -> "Pending"
-    else -> status.ifBlank { "Unknown" }
+    "success" -> tr(R.string.atlas_completed_1798b3ba)
+    "failed", "error" -> tr(R.string.atlas_failed_09fef5d8)
+    "cancelled", "canceled" -> tr(R.string.atlas_stopped_51e9111b)
+    "pending", "processing" -> tr(R.string.atlas_processing_e63451d3)
+    else -> status.ifBlank { tr(R.string.atlas_notice_5256ffff) }
   }
   val statusColor = when (status) {
     "success" -> MaterialTheme.colorScheme.primary
-    "failed" -> MaterialTheme.colorScheme.error
+    "failed", "error" -> MaterialTheme.colorScheme.error
     else -> MaterialTheme.colorScheme.onSurfaceVariant
   }
-  val url = request.url.orEmpty()
-  val fileName = request.file_name?.takeIf { it.isNotBlank() }
-  val title = fileName ?: url.ifBlank { "URL request" }
-
   Card(
     modifier = Modifier
       .fillMaxWidth()
@@ -160,11 +236,9 @@ private fun UrlRequestCard(
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Text(
-          title,
+          notification.title.ifBlank { tr(R.string.atlas_notification_c18f8f25) },
           style = MaterialTheme.typography.bodyLarge,
           fontWeight = FontWeight.Medium,
-          maxLines = 2,
-          overflow = TextOverflow.Ellipsis,
           modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.padding(horizontal = 4.dp))
@@ -175,58 +249,38 @@ private fun UrlRequestCard(
           fontWeight = FontWeight.SemiBold,
         )
       }
-      if (fileName != null && url.isNotBlank()) {
+      if (notification.body.isNotBlank()) {
         Spacer(Modifier.height(4.dp))
         Text(
-          url,
+          notification.body,
+          style = MaterialTheme.typography.bodySmall,
+          color = if (status == "failed" || status == "error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      if (notification.url.isNotBlank()) {
+        Spacer(Modifier.height(6.dp))
+        Text(
+          notification.url,
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           maxLines = 3,
           overflow = TextOverflow.Ellipsis,
         )
       }
-      Spacer(Modifier.height(6.dp))
+      Spacer(Modifier.height(4.dp))
       Text(
-        "Requested ${prettyTime(request.created_at)}",
+        prettyTime(notification.createdAt),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
-      val format = request.format?.takeIf { it.isNotBlank() }
-      if (format != null) {
-        Text(
-          "Format: $format",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
-      val fileId = request.file_id?.takeIf { it.isNotBlank() }
-      if (fileId != null) {
-        Text(
-          "File ID: $fileId",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
-      val errorCode = request.error_code?.takeIf { it.isNotBlank() }
-      val errorMessage = request.error_message?.takeIf { it.isNotBlank() }
-      if (errorCode != null || errorMessage != null) {
-        Spacer(Modifier.height(6.dp))
-        Text(
-          listOfNotNull(errorCode, errorMessage).joinToString(": "),
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.error,
-        )
-      }
-      Spacer(Modifier.height(4.dp))
       Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (url.isNotBlank()) {
-          TextButton(onClick = onCopyUrl) { Text("Copy URL") }
+        if (notification.url.isNotBlank()) {
+          TextButton(onClick = onCopyUrl) { Text(tr(R.string.atlas_copy_url_1ad646dc)) }
         }
-        if (fileId != null) {
-          TextButton(onClick = onCopyFileId) { Text("Copy file ID") }
+        if (notification.fileId.isNotBlank()) {
+          TextButton(onClick = onCopyFileId) { Text(tr(R.string.atlas_copy_file_id_34b846c7)) }
         }
+        TextButton(onClick = onDelete) { Text(tr(R.string.atlas_delete_f6fdbe48)) }
       }
     }
   }

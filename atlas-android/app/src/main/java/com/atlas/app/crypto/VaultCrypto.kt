@@ -1,5 +1,9 @@
 package com.atlas.app.crypto
 
+import com.atlas.app.tr
+
+import com.atlas.app.R
+
 import org.bouncycastle.crypto.generators.Argon2BytesGenerator
 import org.bouncycastle.crypto.params.Argon2Parameters
 
@@ -65,10 +69,10 @@ object VaultCrypto {
     iterations: Int = DEFAULT_ITERATIONS,
     parallelism: Int = DEFAULT_PARALLELISM,
   ): ByteArray {
-    require(salt.size == SALT_LEN) { "vault salt must be $SALT_LEN bytes" }
-    require(memoryKb in MIN_MEMORY_KB..MAX_MEMORY_KB) { "invalid vault KDF memory parameter" }
-    require(iterations in MIN_ITERATIONS..MAX_ITERATIONS) { "invalid vault KDF iteration parameter" }
-    require(parallelism in MIN_PARALLELISM..MAX_PARALLELISM) { "invalid vault KDF parallelism parameter" }
+    require(salt.size == SALT_LEN) { tr(R.string.atlas_vault_salt_must_be_0_bytes_7193795d, SALT_LEN) }
+    require(memoryKb in MIN_MEMORY_KB..MAX_MEMORY_KB) { tr(R.string.atlas_invalid_vault_kdf_memory_parameter_2e9e6069) }
+    require(iterations in MIN_ITERATIONS..MAX_ITERATIONS) { tr(R.string.atlas_invalid_vault_kdf_iteration_parameter_04599623) }
+    require(parallelism in MIN_PARALLELISM..MAX_PARALLELISM) { tr(R.string.atlas_invalid_vault_kdf_parallelism_parameter_5ce92ff9) }
     val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
       .withVersion(Argon2Parameters.ARGON2_VERSION_13)
       .withSalt(salt)
@@ -98,15 +102,15 @@ object VaultCrypto {
     val nonce = try {
       AtlasFileCrypto.fromHex(nonceHex)
     } catch (_: IllegalArgumentException) {
-      throw CorruptEncryptedFileException("Invalid vault nonce")
+      throw CorruptEncryptedFileException(tr(R.string.atlas_invalid_vault_nonce_3ee3e1a3))
     }
     val wrapped = try {
       AtlasFileCrypto.fromHex(wrappedHex)
     } catch (_: IllegalArgumentException) {
-      throw CorruptEncryptedFileException("Invalid vault ciphertext")
+      throw CorruptEncryptedFileException(tr(R.string.atlas_invalid_vault_ciphertext_c6efc1b8))
     }
-    if (nonce.size != NONCE_LEN) throw CorruptEncryptedFileException("Invalid vault nonce")
-    if (wrapped.size < TAG_LEN) throw CorruptEncryptedFileException("Invalid vault ciphertext")
+    if (nonce.size != NONCE_LEN) throw CorruptEncryptedFileException(tr(R.string.atlas_invalid_vault_nonce_3ee3e1a3))
+    if (wrapped.size < TAG_LEN) throw CorruptEncryptedFileException(tr(R.string.atlas_invalid_vault_ciphertext_c6efc1b8))
     return XChaCha20Poly1305.open(wrappingKey, nonce, wrapped, aad)
   }
 
