@@ -48,7 +48,7 @@ import com.atlas.app.ui.components.DownloadRequest
 import com.atlas.app.ui.components.ErrorBanner
 import com.atlas.app.ui.components.FileRow
 import com.atlas.app.ui.components.PasswordField
-import com.atlas.app.ui.components.compareCreatedAtDesc
+import com.atlas.app.ui.components.compareFoldersFirst
 import com.atlas.app.ui.components.rememberDownloadLauncher
 
 sealed interface ShareEntry {
@@ -220,7 +220,14 @@ fun PublicShareScreen(
           val entries: List<ShareEntry> = buildList {
             folders.forEach { add(ShareEntry.Folder(it)) }
             files.forEach { add(ShareEntry.File(it)) }
-          }.sortedWith { a, b -> compareCreatedAtDesc(a.sortKey, b.sortKey) }
+          }.sortedWith { a, b ->
+            compareFoldersFirst(
+              aIsFolder = a is ShareEntry.Folder,
+              aCreatedAt = a.sortKey,
+              bIsFolder = b is ShareEntry.Folder,
+              bCreatedAt = b.sortKey,
+            )
+          }
           if (entries.isEmpty()) {
             fullItem {
               Text(

@@ -102,6 +102,7 @@ Only local mode and the Cloudflare named tunnel are supported. Tailscale, ngrok,
 - Added batch soft-delete `DELETE /files/batch` accepting `{ "ids": [...] }`, returning `{ "status": "deleted", "deleted": [...], "count": N }`; Android multi-select delete now sends one request instead of one per file to avoid rate limits.
 - Docs updated: `docs/API.md`, `docs/endpoints.json`, `Agents.md`, `atlas-android/README.md`.
 - Verification: Rust `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` pass; Android `:app:compileDebugKotlin`, `testDebugUnitTest` pass.
+- File/folder grids (Files root, folder contents, public folder share) now always sort folders before files, keeping newest-first ordering within each group.
 
 ## Latest Session Changes (2026-12-31)
 

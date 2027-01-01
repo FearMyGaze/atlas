@@ -10,10 +10,10 @@ fun FilesHeader(onClick1: UInt,  onClick2: UInt) {
 
     }
 }
-
+  
 
 @Preview
 @Composable
-fun previewFilesHeader() {
+fun PreviewFilesHeader() {
 
 }

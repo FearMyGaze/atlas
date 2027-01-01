@@ -80,7 +80,7 @@ import com.atlas.app.ui.components.QuotaCard
 import com.atlas.app.ui.components.RenameFolderDialog
 import com.atlas.app.ui.components.SelectionBottomBar
 import com.atlas.app.ui.components.ShareCreatedDialog
-import com.atlas.app.ui.components.compareCreatedAtDesc
+import com.atlas.app.ui.components.compareFoldersFirst
 import com.atlas.app.ui.components.rememberDownloadLauncher
 
 data class ShareTarget(val resourceType: String, val resourceId: String, val label: String)
@@ -194,7 +194,14 @@ fun FilesScreen(
   val entries: List<RootEntry> = buildList {
     visibleFolders.forEach { add(RootEntry.FolderEntry(it)) }
     visibleLocal.forEach { add(RootEntry.FileEntry(it)) }
-  }.sortedWith { a, b -> compareCreatedAtDesc(a.sortKey, b.sortKey) }
+  }.sortedWith { a, b ->
+    compareFoldersFirst(
+      aIsFolder = a is RootEntry.FolderEntry,
+      aCreatedAt = a.sortKey,
+      bIsFolder = b is RootEntry.FolderEntry,
+      bCreatedAt = b.sortKey,
+    )
+  }
 
   val selectionMode = selectedFileIds.isNotEmpty()
   val selectedStored = readyLocal.filter { it.fileId in selectedFileIds }

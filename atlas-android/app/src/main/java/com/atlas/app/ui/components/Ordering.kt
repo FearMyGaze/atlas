@@ -34,3 +34,13 @@ fun compareCreatedAtDesc(a: String?, b: String?): Int {
     else -> tb.compareTo(ta)
   }
 }
+/** Folders always come before files; each group keeps newest-added-first ordering. */
+fun compareFoldersFirst(
+  aIsFolder: Boolean,
+  aCreatedAt: String?,
+  bIsFolder: Boolean,
+  bCreatedAt: String?,
+): Int {
+  if (aIsFolder != bIsFolder) return if (aIsFolder) -1 else 1
+  return compareCreatedAtDesc(aCreatedAt, bCreatedAt)
+}

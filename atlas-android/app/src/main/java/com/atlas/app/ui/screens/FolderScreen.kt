@@ -73,7 +73,7 @@ import com.atlas.app.ui.components.PassphraseDialog
 import com.atlas.app.ui.components.RenameFolderDialog
 import com.atlas.app.ui.components.SelectionBottomBar
 import com.atlas.app.ui.components.ShareCreatedDialog
-import com.atlas.app.ui.components.compareCreatedAtDesc
+import com.atlas.app.ui.components.compareFoldersFirst
 import com.atlas.app.ui.components.rememberDownloadLauncher
 
 sealed interface Entry {
@@ -279,7 +279,14 @@ fun FolderScreen(
           val entries: List<Entry> = buildList {
             folders.forEach { add(Entry.SubFolder(it)) }
             files.forEach { add(Entry.ChildFile(it)) }
-          }.sortedWith { a, b -> compareCreatedAtDesc(a.sortKey, b.sortKey) }
+          }.sortedWith { a, b ->
+            compareFoldersFirst(
+              aIsFolder = a is Entry.SubFolder,
+              aCreatedAt = a.sortKey,
+              bIsFolder = b is Entry.SubFolder,
+              bCreatedAt = b.sortKey,
+            )
+          }
           if (entries.isEmpty()) {
             fullItem { EmptyState(tr(R.string.atlas_this_folder_is_empty_60db81ce)) }
           } else {
