@@ -656,6 +656,29 @@ Errors:
 | 404 | FOLDER_NOT_FOUND | Target folder missing or not owned by user |
 | 500 | INTERNAL_ERROR | Failed to update file |
 
+### DELETE /files/batch
+Soft-delete multiple files in a single request and reclaim quota immediately. Prefer this over repeated `DELETE /files/{id}` calls for multi-select deletion to avoid client rate limits.
+
+```
+Body: { "ids": ["file_id_1", "file_id_2", ...] }
+Auth: Bearer token + X-Session-ID
+
+Response 200:
+{
+  "status": "deleted",
+  "deleted": ["file_id_1", "file_id_2"],
+  "count": 2
+}
+```
+
+Errors:
+| Status | Code | Scenario |
+|--------|------|----------|
+| 400 | INVALID_REQUEST | Malformed/empty body, too many IDs (>1000), or invalid ID |
+| 401 | UNAUTHORIZED | No auth header |
+| 404 | FILE_NOT_FOUND | Any requested file is missing or not owned by the user |
+| 500 | INTERNAL_ERROR | Failed to update file or quota |
+
 ### DELETE /files/{id}
 Soft-delete a file. Reclaims quota immediately. File can be restored within 90d.
 

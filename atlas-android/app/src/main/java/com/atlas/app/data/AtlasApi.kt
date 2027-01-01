@@ -6,6 +6,7 @@ import com.atlas.app.R
 
 import com.atlas.app.acceptLanguage
 import com.google.gson.Gson
+import com.google.gson.JsonArray
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import okhttp3.HttpUrl
@@ -414,6 +415,15 @@ class AtlasApi(
 
   fun deleteFile(fileId: String) {
     executeJson("DELETE", "/files/$fileId")
+  }
+
+  /** Soft-deletes all [fileIds] in one request so bulk deletions do not hit rate limits. */
+  fun deleteFiles(fileIds: List<String>) {
+    if (fileIds.isEmpty()) return
+    val body = JsonObject().apply {
+      add("ids", JsonArray().apply { fileIds.forEach { add(it) } })
+    }
+    executeJson("DELETE", "/files/batch", body = body)
   }
 
   fun moveFile(fileId: String, folderId: String?) {

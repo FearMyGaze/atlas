@@ -539,4 +539,8 @@
   <string name="atlas_mib_0531de27">MiB</string>
   <string name="atlas_gib_3b181930">GiB</string>
   <string name="atlas_tib_f36083fe">TiB</string>
+  <string name="atlas_background_activity_name">Δραστηριότητα παρασκηνίου Atlas</string>
+  <string name="atlas_background_activity_description">Εμφανίζεται όσο το Atlas συγχρονίζει αρχεία με τον διακομιστή</string>
+  <string name="atlas_syncing_with_atlas_server">Συγχρονισμός με τον διακομιστή Atlas</string>
+  <string name="atlas_uploading_files_bg">Μεταφόρτωση αρχείων</string>
 </resources>

@@ -80,6 +80,7 @@ docs/
 | GET | /files | List all non-deleted files for current user (404 NO_FILES if empty) |
 | GET | /files/{id} | Download file (streaming with Range support) |
 | GET | /thumbnails/{id} | Download thumbnail (streamed with Range support) |
+| DELETE | /files/batch | Soft delete multiple files in one request |
 | DELETE | /files/{id} | Soft delete |
 | POST | /files/{id}/restore | Restore from soft delete |
 | POST | /folders | Create folder |

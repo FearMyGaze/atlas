@@ -57,10 +57,13 @@ Kotlin + Jetpack Compose (Material 3) client for the Atlas zero-knowledge storag
 - Account view with quota, tier, active sessions (revoke other devices), sign
   out, account deletion, and optional biometric app lock (fingerprint/face)
   that gates the app on launch and after returning from the background.
-- Background foreground service (`AtlasBackgroundService`) keeps server
-  communication, uploads, downloads, URL imports, syncs and playback
-  preparation running while the app is backgrounded, with an ongoing
-  notification.
+- Application-scoped background work with a foreground service
+  (`AtlasBackgroundService`) keeps uploads, URL imports, syncs and playback
+  preparation running while the app is backgrounded or the file picker is
+  open. Upload batches are queued sequentially so a second selection never
+  cancels an upload already in progress.
+- Multi-select file deletion is sent as one `DELETE /files/batch` request to
+  avoid hitting API rate limits.
 - Locally generated video/image/audio-cover thumbnails for client-encrypted
   uploads (in addition to server thumbnails for URL downloads), chosen from a
   non-black frame and preserved across syncs.

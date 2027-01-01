@@ -1602,6 +1602,33 @@ class AtlasRepository(private val context: Context) {
     }
   }
 
+  private fun deletedFileEntry(
+    fileId: String,
+    existing: StoredFile?,
+    dto: FileDto?,
+    ownerId: String?,
+  ): StoredFile {
+    if (existing != null) return existing.copy(status = "deleted")
+    val mime = dto?.mime_type ?: "application/octet-stream"
+    return StoredFile(
+      fileId = fileId,
+      name = dto?.displayName() ?: fileId,
+      mimeType = mime,
+      fileType = dto?.file_type ?: AtlasApi.expectedFileType(mime),
+      plaintextSize = dto?.size ?: 0L,
+      serverSize = dto?.size ?: 0L,
+      createdAt = dto?.created_at ?: nowIso(),
+      source = "server",
+      status = "deleted",
+      saltHex = dto?.salt.orEmpty(),
+      passphrase = "",
+      encrypted = !dto?.salt.isNullOrBlank(),
+      ownerId = ownerId,
+      folderId = dto?.folder_id?.takeIf { it.isNotBlank() },
+      hasThumbnail = dto?.has_thumbnail == true,
+    )
+  }
+
   suspend fun deleteFile(fileId: String, dto: FileDto? = null) {
     try {
       api.deleteFile(fileId)
@@ -1611,29 +1638,29 @@ class AtlasRepository(private val context: Context) {
     }
     update { s ->
       val existing = s.localFiles.firstOrNull { it.fileId == fileId }
-      val updated = if (existing != null) {
-        existing.copy(status = "deleted")
-      } else {
-        val mime = dto?.mime_type ?: "application/octet-stream"
-        StoredFile(
-          fileId = fileId,
-          name = dto?.displayName() ?: fileId,
-          mimeType = mime,
-          fileType = dto?.file_type ?: AtlasApi.expectedFileType(mime),
-          plaintextSize = dto?.size ?: 0L,
-          serverSize = dto?.size ?: 0L,
-          createdAt = dto?.created_at ?: nowIso(),
-          source = "server",
-          status = "deleted",
-          saltHex = dto?.salt.orEmpty(),
-          passphrase = "",
-          encrypted = !dto?.salt.isNullOrBlank(),
-          ownerId = currentOwnerId(),
-          folderId = dto?.folder_id?.takeIf { it.isNotBlank() },
-          hasThumbnail = dto?.has_thumbnail == true,
-        )
-      }
+      val updated = deletedFileEntry(fileId, existing, dto, currentOwnerId())
       s.copy(localFiles = listOf(updated) + s.localFiles.filterNot { it.fileId == fileId })
+    }
+    refreshQuotaQuietly()
+  }
+
+  suspend fun deleteFiles(fileIds: List<String>, dtos: Map<String, FileDto?> = emptyMap()) {
+    val ids = fileIds.filter { it.isNotBlank() }.distinct()
+    if (ids.isEmpty()) return
+    try {
+      api.deleteFiles(ids)
+    } catch (e: AtlasApiException) {
+      handlePendingError(e)
+      throw e
+    }
+    update { s ->
+      val ownerId = currentOwnerId()
+      val existingById = s.localFiles.associateBy { it.fileId }
+      val updated = ids.map { id ->
+        deletedFileEntry(id, existingById[id], dtos[id], ownerId)
+      }
+      val idSet = ids.toSet()
+      s.copy(localFiles = updated + s.localFiles.filterNot { it.fileId in idSet })
     }
     refreshQuotaQuietly()
   }

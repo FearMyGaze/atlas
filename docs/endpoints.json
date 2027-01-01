@@ -388,6 +388,46 @@
           }
         },
         {
+          "name": "Delete Files (Soft Batch)",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "X-Session-ID",
+                "value": "{{session_id}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ids\": [\"file_id_1\", \"file_id_2\"]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/files/batch",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "files",
+                "batch"
+              ]
+            },
+            "description": "Soft-delete multiple files in one request and reclaim quota immediately."
+          }
+        },
+        {
           "name": "Delete File (Soft)",
           "request": {
             "method": "DELETE",

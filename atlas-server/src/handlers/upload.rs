@@ -456,6 +456,98 @@ pub async fn file_delete(
     write_json_value(StatusCode::OK, json!({"status": "deleted"}))
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct BatchDeleteReq {
+    ids: Vec<String>,
+}
+
+pub async fn files_batch_delete(
+    State(state): State<Arc<AppState>>,
+    AuthUser(user_id): AuthUser,
+    headers: HeaderMap,
+    body: RequestBody,
+) -> Response {
+    const MAX_BATCH_DELETE: usize = 1000;
+
+    let req: BatchDeleteReq = match read_json(&body) {
+        Some(req) => req,
+        None => return i18n::write_error(&headers, StatusCode::BAD_REQUEST, "INVALID_REQUEST"),
+    };
+    if req.ids.is_empty() || req.ids.len() > MAX_BATCH_DELETE {
+        return i18n::write_error(&headers, StatusCode::BAD_REQUEST, "INVALID_REQUEST");
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut ids = Vec::with_capacity(req.ids.len());
+    for id in req.ids {
+        if !crate::validation::is_safe_id(&id) {
+            return i18n::write_error(&headers, StatusCode::BAD_REQUEST, "INVALID_REQUEST");
+        }
+        if seen.insert(id.clone()) {
+            ids.push(id);
+        }
+    }
+
+    let mut files = Vec::with_capacity(ids.len());
+    for id in &ids {
+        match state.auth.get_file(&user_id, id).await {
+            Ok(Some(file)) => files.push(file),
+            Ok(None) => {
+                return i18n::write_error(&headers, StatusCode::NOT_FOUND, "FILE_NOT_FOUND")
+            }
+            Err(_) => {
+                return i18n::write_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "INTERNAL_ERROR",
+                )
+            }
+        }
+    }
+
+    let mut deleted_ids = Vec::with_capacity(files.len());
+    let mut total_size = 0i64;
+    for mut file in files {
+        if file.status == "deleted" {
+            continue;
+        }
+        file.status = "deleted".to_string();
+        file.deleted_at = PbTime::now();
+        if state.auth.update_file(&file).await.is_err() {
+            return i18n::write_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+            );
+        }
+        total_size = total_size.saturating_add(file.size);
+        deleted_ids.push(file.id);
+    }
+    if !deleted_ids.is_empty()
+        && state
+            .auth
+            .update_usage(&user_id, -total_size)
+            .await
+            .is_err()
+    {
+        return i18n::write_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+        );
+    }
+
+    write_json_value(
+        StatusCode::OK,
+        json!({
+            "status": "deleted",
+            "deleted": deleted_ids,
+            "count": deleted_ids.len(),
+        }),
+    )
+}
+
 pub async fn file_restore(
     State(state): State<Arc<AppState>>,
     AuthUser(user_id): AuthUser,

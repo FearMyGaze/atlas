@@ -1738,6 +1738,43 @@ async fn test_upload_and_delete_file() {
 }
 
 #[tokio::test]
+async fn test_batch_delete_files_single_request() {
+    if !integration_enabled() {
+        return;
+    }
+    let u = register_user().await;
+    let file_a = upload_data(&u, b"first", "text/plain", "first.txt", "document").await;
+    let file_b = upload_data(&u, b"second", "text/plain", "second.txt", "document").await;
+
+    let body = json!({"ids": [file_a, file_b]}).to_string();
+    let resp = test_user_request(
+        "DELETE",
+        &format!("{}/files/batch", api_url()),
+        Some(body),
+        &u,
+    )
+    .await;
+    let resp = assert_status(resp, 200).await;
+    let result = read_body(resp).await;
+    assert_field_eq(&result, "status", "deleted");
+    assert_eq!(result.get("count").and_then(Value::as_u64), Some(2));
+
+    let resp = test_user_request("GET", &format!("{}/files/{file_a}", api_url()), None, &u).await;
+    let _ = assert_status(resp, 404).await;
+    let resp = test_user_request("GET", &format!("{}/files/{file_b}", api_url()), None, &u).await;
+    let _ = assert_status(resp, 404).await;
+
+    let resp = test_user_request(
+        "DELETE",
+        &format!("{}/files/batch", api_url()),
+        Some(json!({"ids": []}).to_string()),
+        &u,
+    )
+    .await;
+    let _ = assert_status(resp, 400).await;
+}
+
+#[tokio::test]
 async fn test_upload_restore_file() {
     if !integration_enabled() {
         return;

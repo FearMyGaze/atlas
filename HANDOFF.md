@@ -95,6 +95,14 @@ Only local mode and the Cloudflare named tunnel are supported. Tailscale, ngrok,
 - `.env` currently has these keys (names only): `DATA_HOST_PATH`, `TMP_HOST_PATH`, `PB_DATA_HOST_PATH`, `POCKETBASE_ADMIN_EMAIL`, `POCKETBASE_ADMIN_PASSWORD`, `DISABLE_RATE_LIMIT`, `SEGMENT_DURATION`, `YT_COOKIES_FILE`, `TEST_DOWNLOAD_URL`, `AUTO_APPROVE_SESSIONS`, `CLOUDFLARE_TUNNEL_TOKEN`. No `ALLOW_REGISTRATION` key currently present; defaults apply.
 - External HDD is not currently mounted under `/Volumes`; local fallback storage (`./data`, `./pb_data`, `./tmp`) is active. `make storage-status` prints resolved paths.
 
+## Latest Session Changes (2027-01-01)
+
+- Restored app-scoped foreground background work (`AtlasBackgroundService` + application-lifetime `AtlasWork` scope) so uploads keep running after leaving the app / while the system file picker is open; added required `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC` manifest entries and kept the service notification separate from in-app encrypted notification history.
+- Moved uploads into application-scoped `AtlasUploadManager` with a sequential queue and persisted SAF URI read permissions; opening the file picker for a second upload batch no longer cancels/fails the in-flight upload, and the repository is now an `AtlasApplication` singleton.
+- Added batch soft-delete `DELETE /files/batch` accepting `{ "ids": [...] }`, returning `{ "status": "deleted", "deleted": [...], "count": N }`; Android multi-select delete now sends one request instead of one per file to avoid rate limits.
+- Docs updated: `docs/API.md`, `docs/endpoints.json`, `Agents.md`, `atlas-android/README.md`.
+- Verification: Rust `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` pass; Android `:app:compileDebugKotlin`, `testDebugUnitTest` pass.
+
 ## Latest Session Changes (2026-12-31)
 
 - URL downloads are now asynchronous per URL:

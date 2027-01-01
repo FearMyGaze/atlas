@@ -62,7 +62,9 @@ data class DownloadProgress(
 
 class AtlasViewModel(application: Application) : AndroidViewModel(application) {
 
-  val repository = AtlasRepository(application)
+  private val app = application as AtlasApplication
+  val repository: AtlasRepository = app.repository
+  private val uploadManager: AtlasUploadManager = app.uploadManager
   val state: StateFlow<StoredState> = repository.state
   val vaultUnlocked: StateFlow<Boolean> = repository.vaultUnlocked
 
@@ -79,8 +81,7 @@ class AtlasViewModel(application: Application) : AndroidViewModel(application) {
   private val _operation = MutableStateFlow<String?>(null)
   val operation: StateFlow<String?> = _operation.asStateFlow()
 
-  private val _uploads = MutableStateFlow<List<UploadProgress>>(emptyList())
-  val uploads: StateFlow<List<UploadProgress>> = _uploads.asStateFlow()
+  val uploads: StateFlow<List<UploadProgress>> = uploadManager.uploads
 
   private val _downloadProgress = MutableStateFlow<DownloadProgress?>(null)
   val downloadProgress: StateFlow<DownloadProgress?> = _downloadProgress.asStateFlow()
@@ -128,6 +129,12 @@ class AtlasViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _playback = MutableStateFlow(LoadState<PreparedPlayback>())
   val playback: StateFlow<LoadState<PreparedPlayback>> = _playback.asStateFlow()
+
+  init {
+    viewModelScope.launch {
+      uploadManager.messages.collect { _messages.tryEmit(it) }
+    }
+  }
 
   private var folderRequestSeq = 0
   private var publicRequestSeq = 0
@@ -220,7 +227,7 @@ class AtlasViewModel(application: Application) : AndroidViewModel(application) {
     _downloadRequests.value = LoadState()
     _publicShare.value = LoadState()
     _publicShareToken.value = null
-    _uploads.value = emptyList()
+    uploadManager.clearProgress()
     _downloadProgress.value = null
     _pendingMessage.value = null
     _authError.value = null
@@ -285,7 +292,7 @@ class AtlasViewModel(application: Application) : AndroidViewModel(application) {
     _downloadRequests.value = LoadState()
     _publicShare.value = LoadState()
     _publicShareToken.value = null
-    _uploads.value = emptyList()
+    uploadManager.clearProgress()
     _downloadProgress.value = null
     _authError.value = null
     _authInfo.value = null
@@ -501,41 +508,7 @@ class AtlasViewModel(application: Application) : AndroidViewModel(application) {
     folderId: String? = null,
     onFinished: () -> Unit = {},
   ) {
-    if (uris.isEmpty()) return
-    viewModelScope.launch {
-      for (uri in uris) {
-        val id = UUID.randomUUID().toString()
-        val name = repository.queryDisplayName(uri)?.takeIf { it.isNotBlank() } ?: "file"
-        _uploads.update {
-          it + UploadProgress(id = id, name = name, uploaded = 0, total = 0, phase = tr(R.string.atlas_preparing_96a9b7cd))
-        }
-        try {
-          backgroundWork(tr(R.string.atlas_uploading_0_944f6576, name)) {
-            repository.uploadUri(uri, folderId) { uploaded, total, phase ->
-              _uploads.update { list ->
-                list.map {
-                  if (it.id == id) it.copy(uploaded = uploaded, total = total, phase = phase) else it
-                }
-              }
-            }
-          }
-          // Successful uploads are announced with a silent snackbar prompt
-          // instead of leaving an "Uploaded" row in the Files screen.
-          _uploads.update { list -> list.filterNot { it.id == id } }
-          toast(tr(R.string.atlas_uploaded_0_08715588, name))
-        } catch (e: Throwable) {
-          if (e !is AtlasApiException || (e.errorCode != "SESSION_NOT_APPROVED" && e.errorCode != "SESSION_REVOKED" && e.errorCode != "TOKEN_EXPIRED" && e.errorCode != "UNAUTHORIZED")) {
-            // keep progress row marked failed
-          }
-          handleFailure(e, prefix = tr(R.string.atlas_upload_failed_31c9493a))
-          _uploads.update { list ->
-            list.map { if (it.id == id) it.copy(phase = tr(R.string.atlas_failed_09fef5d8), failed = true, done = true) else it }
-          }
-          if (state.value.auth == null || state.value.auth?.sessionApproved == false) break
-        }
-      }
-      runCatching { onFinished() }
-    }
+    uploadManager.enqueueFiles(uris, folderId, onFinished)
   }
 
   fun uploadFolderTree(
@@ -543,99 +516,15 @@ class AtlasViewModel(application: Application) : AndroidViewModel(application) {
     folderId: String? = null,
     onFinished: () -> Unit = {},
   ) {
-    viewModelScope.launch {
-      val folderProgressId = UUID.randomUUID().toString()
-      var folderProgressVisible = false
-      try {
-        val tree = backgroundWork(tr(R.string.atlas_reading_folder_794061b7)) { repository.readUploadTree(treeUri) }
-        _uploads.update {
-          it + UploadProgress(
-            id = folderProgressId,
-            name = tree.rootName,
-            uploaded = 0,
-            total = 0,
-            phase = tr(R.string.atlas_creating_folders_d292ad91),
-          )
-        }
-        folderProgressVisible = true
-        val remoteFolderIds = mutableMapOf<String, String?>()
-        tree.directories.forEachIndexed { index, dir ->
-          val phase = tr(R.string.atlas_creating_folders_0_1_f115bbbf, index + 1, tree.directories.size)
-          _uploads.update { list ->
-            list.map { if (it.id == folderProgressId) it.copy(phase = phase) else it }
-          }
-          val parentRemoteId = if (dir.parentKey == null) folderId else remoteFolderIds[dir.parentKey]
-          val created = repository.createFolder(
-            repository.sanitizeUploadFolderName(dir.name),
-            parentRemoteId,
-          )
-          remoteFolderIds[dir.key] = created.id
-        }
-        _uploads.update { list -> list.filterNot { it.id == folderProgressId } }
-        folderProgressVisible = false
-
-        var uploadedCount = 0
-        var failedCount = 0
-        for (file in tree.files) {
-          val id = UUID.randomUUID().toString()
-          _uploads.update {
-            it + UploadProgress(
-              id = id,
-              name = file.name,
-              uploaded = 0,
-              total = 0,
-              phase = tr(R.string.atlas_preparing_96a9b7cd),
-            )
-          }
-          try {
-            backgroundWork(tr(R.string.atlas_uploading_0_944f6576, file.name)) {
-              repository.uploadUri(file.uri, remoteFolderIds[file.parentKey]) { uploaded, total, phase ->
-                _uploads.update { list ->
-                  list.map {
-                    if (it.id == id) it.copy(uploaded = uploaded, total = total, phase = phase) else it
-                  }
-                }
-              }
-            }
-            _uploads.update { list -> list.filterNot { it.id == id } }
-            uploadedCount++
-          } catch (e: Throwable) {
-            handleFailure(e, prefix = tr(R.string.atlas_upload_failed_31c9493a))
-            _uploads.update { list ->
-              list.map {
-                if (it.id == id) it.copy(phase = tr(R.string.atlas_failed_09fef5d8), failed = true, done = true) else it
-              }
-            }
-            failedCount++
-            if (state.value.auth == null || state.value.auth?.sessionApproved == false) break
-          }
-        }
-        when {
-          failedCount > 0 -> toast(tr(R.string.atlas_uploaded_0_files_1_failed_ee5e9789, uploadedCount, failedCount))
-          tree.files.isEmpty() -> toast(tr(R.string.atlas_created_folder_0_07c6a996, tree.rootName))
-          else -> toast(tr(R.string.atlas_uploaded_folder_0_1_files_c0b72990, tree.rootName, uploadedCount))
-        }
-      } catch (e: Throwable) {
-        handleFailure(e, prefix = tr(R.string.atlas_folder_upload_failed_997a6e60))
-        if (folderProgressVisible) {
-          _uploads.update { list ->
-            list.map {
-              if (it.id == folderProgressId) it.copy(phase = tr(R.string.atlas_failed_09fef5d8), failed = true, done = true) else it
-            }
-          }
-        }
-      } finally {
-        runCatching { onFinished() }
-      }
-    }
+    uploadManager.enqueueFolderTree(treeUri, folderId, onFinished)
   }
 
   fun dismissUpload(id: String) {
-    _uploads.update { list -> list.filterNot { it.id == id } }
+    uploadManager.dismissUpload(id)
   }
 
   fun clearFinishedUploads() {
-    _uploads.update { list -> list.filterNot { it.done } }
+    uploadManager.clearFinishedUploads()
   }
 
   // --- URL downloads ---
@@ -863,7 +752,10 @@ class AtlasViewModel(application: Application) : AndroidViewModel(application) {
   fun deleteFiles(files: List<Pair<String, FileDto?>>, onSuccess: () -> Unit = {}) {
     if (files.isEmpty()) return
     perform(label = if (files.size == 1) tr(R.string.atlas_deleting_file_e32d1e7c) else tr(R.string.atlas_deleting_0_files_22c5db40, files.size), block = {
-      files.forEach { (id, dto) -> repository.deleteFile(id, dto) }
+      repository.deleteFiles(
+        fileIds = files.map { it.first },
+        dtos = files.associate { it.first to it.second },
+      )
     }) {
       toast(if (files.size == 1) tr(R.string.atlas_file_deleted_80bb638b) else tr(R.string.atlas_0_files_deleted_70efb192, files.size))
       onSuccess()
@@ -965,55 +857,6 @@ class AtlasViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun friendlyError(e: Throwable): String {
-    return when (e) {
-      is PassphraseRequiredException -> tr(R.string.atlas_this_file_is_encrypted_enter_its_passphr_8f732eeb)
-      is AtlasCryptoException -> e.message ?: tr(R.string.atlas_could_not_decrypt_the_file_b045a262)
-      is AtlasApiException -> when (e.errorCode) {
-        "LOGIN_FAILED" -> tr(R.string.atlas_incorrect_email_or_password_788d3735)
-        "INVALID_PASSWORD" -> tr(R.string.atlas_current_password_is_incorrect_3dd580e7)
-        "REGISTRATION_FAILED" -> tr(R.string.atlas_registration_failed_the_email_may_alread_db3bb2f9)
-        "REGISTRATION_DISABLED" -> tr(R.string.atlas_public_registration_is_disabled_on_this_fa5b8b08)
-        "SESSION_NOT_APPROVED" -> tr(R.string.atlas_this_device_session_is_awaiting_administ_19c099c2)
-        "SESSION_REVOKED" -> tr(R.string.atlas_this_session_has_been_revoked_please_sig_f12b5dad)
-        "TOO_MANY_PENDING_SESSIONS" -> tr(R.string.atlas_too_many_pending_sessions_for_this_accou_39562cc9)
-        "TOO_MANY_REQUESTS" -> tr(R.string.atlas_too_many_requests_please_wait_and_try_ag_5c2cf77d)
-        "TOO_MANY_UPLOADS" -> tr(R.string.atlas_too_many_uploads_are_already_in_progress_180fe0df)
-        "QUOTA_EXCEEDED_UPLOAD" -> tr(R.string.atlas_this_upload_would_exceed_your_storage_qu_d3022c20)
-        "QUOTA_EXCEEDED_CHUNK" -> tr(R.string.atlas_upload_chunk_would_exceed_your_storage_q_0b3fcad3)
-        "QUOTA_EXCEEDED_DOWNLOAD" -> tr(R.string.atlas_download_blocked_because_your_storage_qu_108f4f3b)
-        "WEAK_PASSPHRASE" -> tr(R.string.atlas_passphrase_must_be_12_128_characters_2b5aee6b)
-        "URL_NOT_ALLOWED" -> tr(R.string.atlas_that_url_is_not_allowed_by_the_server_5b3c9166)
-        "URL_ALREADY_DOWNLOADED" -> tr(R.string.atlas_this_url_has_already_been_downloaded_to_c3623258)
-        "URL_DOWNLOAD_IN_PROGRESS" -> tr(R.string.atlas_a_download_for_this_url_is_already_in_pr_8c7bf1aa)
-        "DOWNLOAD_FAILED" -> e.message.takeIf { it.isNotBlank() } ?: tr(R.string.atlas_the_server_could_not_download_that_url_f1e04cd6)
-        "DOWNLOAD_CANCELLED" -> tr(R.string.atlas_download_cancelled_c4aaa62e)
-        "DOWNLOAD_NOT_ACTIVE" -> tr(R.string.atlas_that_download_request_is_no_longer_activ_e733058c)
-        "DOWNLOAD_REQUEST_NOT_FOUND" -> tr(R.string.atlas_download_request_not_found_eeed6fb5)
-        "UNSUPPORTED_FILE_TYPE" -> tr(R.string.atlas_this_file_type_is_not_supported_by_the_s_0332cc6a)
-        "INVALID_FILE_TYPE" -> tr(R.string.atlas_the_file_type_does_not_match_its_mime_ty_3bfc3135)
-        "FILE_NOT_FOUND" -> tr(R.string.atlas_file_not_found_5d24783b)
-        "FILE_DELETED" -> tr(R.string.atlas_this_file_has_been_deleted_d46ed75b)
-        "FILE_NOT_ON_DISK" -> tr(R.string.atlas_file_data_is_missing_on_the_server_f4ce5fca)
-        "THUMBNAIL_NOT_FOUND" -> tr(R.string.atlas_no_thumbnail_available_9bd8a7f5)
-        "FOLDER_NOT_FOUND" -> tr(R.string.atlas_folder_not_found_08f351d2)
-        "SHARE_NOT_FOUND" -> tr(R.string.atlas_share_link_not_found_64138e13)
-        "SHARE_EXPIRED" -> tr(R.string.atlas_this_share_link_has_expired_aa6e9a46)
-        "RESTORE_FILE_NOT_FOUND" -> tr(R.string.atlas_deleted_file_not_found_334947bf)
-        "NO_SESSIONS" -> tr(R.string.atlas_no_active_sessions_9d53beb7)
-        "VAULT_NOT_FOUND" -> tr(R.string.atlas_key_vault_not_found_536a5c4d)
-        "VAULT_EXISTS" -> tr(R.string.atlas_a_key_vault_already_exists_for_this_acco_023ba141)
-        "NO_FILE_KEYS" -> tr(R.string.atlas_no_synced_file_keys_yet_d1bee3cc)
-        "FILE_KEY_NOT_FOUND" -> tr(R.string.atlas_vault_file_key_not_found_1c95ecef)
-        "INVALID_SERVER" -> tr(R.string.atlas_invalid_server_url_9f674023)
-        "INSECURE_SERVER" -> tr(R.string.atlas_use_https_for_remote_servers_http_is_onl_3ad7ee44)
-        "NO_SERVER" -> tr(R.string.atlas_configure_a_server_url_first_b4f53e2e)
-        "NETWORK_ERROR" -> e.message.ifBlank { tr(R.string.atlas_network_error_check_the_server_url_and_c_e7965f71) }
-        "INVALID_REQUEST" -> e.message.ifBlank { tr(R.string.atlas_invalid_request_c2ba81a4) }
-        else -> e.message.ifBlank { tr(R.string.atlas_request_failed_0_59025e2d, e.errorCode) }
-      }
-      is IllegalArgumentException -> e.message ?: tr(R.string.atlas_invalid_input_eb4b7e32)
-      else -> e.message?.takeIf { it.isNotBlank() } ?: tr(R.string.atlas_unexpected_error_831b9168)
-    }
-  }
+  fun friendlyError(e: Throwable): String = com.atlas.app.friendlyError(e)
+
 }

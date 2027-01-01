@@ -48,6 +48,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(handlers::upload::upload_complete),
         )
         .route("/files", get(handlers::upload::list_files))
+        .route("/files/batch", delete(handlers::upload::files_batch_delete))
         .route(
             "/files/{id}",
             get(handlers::download::file_download)
